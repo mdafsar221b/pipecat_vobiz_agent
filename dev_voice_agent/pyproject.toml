@@ -1,0 +1,35 @@
+[project]
+name = "swargaseema-voice-agent-dev"
+version = "0.1.0"
+description = "Isolated modular low-cost real estate AI voice agent (Python 3.12)"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "pipecat-ai[google,sarvam,silero,websocket]>=1.17.0,<2.0.0",
+    "pipecat-vobiz>=0.1.1,<0.2.0",
+    "fastapi>=0.115.6,<1.0.0",
+    "uvicorn[standard]>=0.30.0,<1.0.0",
+    "pydantic>=2.10.6,<3.0.0",
+    "pydantic-settings>=2.6.0,<3.0.0",
+    "httpx>=0.27.0,<1.0.0",
+    "pymongo>=4.9.0,<5.0.0",
+    "boto3>=1.35.0,<2.0.0",
+    "python-dotenv>=1.0.0,<2.0.0",
+    "python-multipart>=0.0.9,<1.0.0",
+    "loguru>=0.7.3,<0.8.0",
+    "pyyaml>=6.0,<7.0",
+    "pypdf>=5.0.0,<8.0.0",
+    "python-docx>=1.1.0,<2.0.0",
+    "openpyxl>=3.1.0,<4.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0,<9.0.0",
+    "pytest-asyncio>=0.24.0,<1.0.0",
+    "ruff>=0.8.0,<1.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+pythonpath = ["."]

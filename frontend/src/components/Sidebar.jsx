@@ -8,6 +8,7 @@ import {
   Sparkles,
   Radio,
   ChevronsUpDown,
+  Bot,
 } from 'lucide-react';
 import {
   Sidebar,
@@ -70,6 +71,12 @@ export default function AppSidebar({
       title: 'Completed Logs & Audio',
       icon: History,
       count: completedCount,
+    },
+    {
+      id: 'dev_voice',
+      title: 'Dev Voice Agent',
+      icon: Bot,
+      badge: 'Dev',
     },
   ];
 

@@ -12,6 +12,7 @@ import PendingCallsTab from './components/PendingCallsTab';
 import BatchesTab from './components/BatchesTab';
 import CompletedLogsTab from './components/CompletedLogsTab';
 import TemplatesTab from './components/TemplatesTab';
+import DevVoiceAgentTab from './components/DevVoiceAgentTab';
 import ErrorBoundary from './components/ErrorBoundary';
 import LoginModal from './components/LoginModal';
 import { LogOut, User as UserIcon } from 'lucide-react';
@@ -52,7 +53,31 @@ export default function App() {
     localStorage.removeItem('swargaseema_user');
     setCurrentUser(null);
   };
-  const [activeNav, setActiveNav] = useState('live');
+  const [activeNav, setActiveNav] = useState(() => {
+    try {
+      const path = window.location.pathname.toLowerCase();
+      const params = new URLSearchParams(window.location.search);
+      if (path === '/dev-voice' || params.get('tab') === 'dev_voice' || window.location.hash === '#/dev-voice') {
+        return 'dev_voice';
+      }
+    } catch {
+      // ignore location errors
+    }
+    return 'live';
+  });
+
+  const handleNavChange = useCallback((nextNav) => {
+    setActiveNav(nextNav);
+    try {
+      if (nextNav === 'dev_voice' && window.location.pathname !== '/dev-voice') {
+        window.history.replaceState(null, '', '/dev-voice');
+      } else if (nextNav !== 'dev_voice' && window.location.pathname === '/dev-voice') {
+        window.history.replaceState(null, '', '/');
+      }
+    } catch {
+      // ignore history errors
+    }
+  }, []);
   const [alertMessage, setAlertMessage] = useState('');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [headerSearch, setHeaderSearch] = useState('');
@@ -299,8 +324,11 @@ export default function App() {
     }
   };
 
-  // Initial Load and Adaptive Polling (1.5s when dialing/in-call, 4s when idle; pauses when tab hidden)
+  // Initial Load and Adaptive Polling (1.5s when dialing/in-call, 4s when idle; pauses when tab hidden or on isolated dev_voice page)
   useEffect(() => {
+    if (activeNav === 'dev_voice') {
+      return undefined;
+    }
     fetchTranscriptSetting();
     fetchCampaignTemplates();
     fetchCrmPendingCalls();
@@ -318,7 +346,7 @@ export default function App() {
     }, delay);
 
     return () => clearInterval(timer);
-  }, [fetchTranscriptSetting, fetchCampaignTemplates, fetchCampaignStatus, fetchCrmPendingCalls, fetchCompletedLogs, fetchBatches, campaignData?.status, (campaignData?.active_calls || []).length]);
+  }, [activeNav, fetchTranscriptSetting, fetchCampaignTemplates, fetchCampaignStatus, fetchCrmPendingCalls, fetchCompletedLogs, fetchBatches, campaignData?.status, (campaignData?.active_calls || []).length]);
 
   // Campaign Actions
   const handleStartCampaign = async () => {
@@ -485,7 +513,7 @@ export default function App() {
       <SidebarProvider defaultOpen={true}>
         <Sidebar
           activeNav={activeNav}
-          setActiveNav={setActiveNav}
+          setActiveNav={handleNavChange}
           campaignData={campaignData}
           crmCount={crmCalls.length}
           batchesCount={
@@ -510,59 +538,64 @@ export default function App() {
                 {activeNav === 'batches' && 'Campaign Batches'}
                 {activeNav === 'templates' && 'Campaign Scripts & Prompts'}
                 {activeNav === 'completed' && 'Completed Logs & Audio'}
+                {activeNav === 'dev_voice' && 'Dev Voice Agent (Port 8001 Isolated)'}
               </div>
             </div>
 
             <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                size="xs"
-                variant={transcriptEnabled ? 'default' : 'outline'}
-                disabled={isTogglingTranscript}
-                onClick={handleToggleTranscript}
-                title={
-                  transcriptEnabled
-                    ? 'Transcripts are ON everywhere. Click to turn OFF and reduce Gemini AI cost.'
-                    : 'Transcripts are OFF everywhere (Low Gemini AI Cost). Click to turn ON.'
-                }
-                className={
-                  transcriptEnabled
-                    ? 'h-8 px-2.5 gap-1.5 text-xs font-semibold bg-[#008792] hover:bg-[#007680] text-white cursor-pointer shadow-xs'
-                    : 'h-8 px-2.5 gap-1.5 text-xs font-semibold border-border bg-muted/40 text-muted-foreground hover:text-foreground hover:border-[#008792] cursor-pointer'
-                }
-              >
-                {transcriptEnabled ? (
-                  <>
-                    <Captions className="w-3.5 h-3.5" />
-                    <span>Transcript: ON</span>
-                  </>
-                ) : (
-                  <>
-                    <CaptionsOff className="w-3.5 h-3.5" />
-                    <span>Transcript: OFF</span>
-                  </>
-                )}
-              </Button>
-
-              <div className="relative w-60 sm:w-72">
-                <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <Input
-                  type="text"
-                  value={headerSearch}
-                  onChange={(e) => setHeaderSearch(e.target.value)}
-                  placeholder="Filter calls by phone, name, source..."
-                  className="h-8 pl-8 pr-7 text-xs bg-muted/40 border-input focus:bg-background"
-                />
-                {headerSearch && (
-                  <button
+              {activeNav !== 'dev_voice' && (
+                <>
+                  <Button
                     type="button"
-                    onClick={() => setHeaderSearch('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                    size="xs"
+                    variant={transcriptEnabled ? 'default' : 'outline'}
+                    disabled={isTogglingTranscript}
+                    onClick={handleToggleTranscript}
+                    title={
+                      transcriptEnabled
+                        ? 'Transcripts are ON everywhere. Click to turn OFF and reduce Gemini AI cost.'
+                        : 'Transcripts are OFF everywhere (Low Gemini AI Cost). Click to turn ON.'
+                    }
+                    className={
+                      transcriptEnabled
+                        ? 'h-8 px-2.5 gap-1.5 text-xs font-semibold bg-[#008792] hover:bg-[#007680] text-white cursor-pointer shadow-xs'
+                        : 'h-8 px-2.5 gap-1.5 text-xs font-semibold border-border bg-muted/40 text-muted-foreground hover:text-foreground hover:border-[#008792] cursor-pointer'
+                    }
                   >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
+                    {transcriptEnabled ? (
+                      <>
+                        <Captions className="w-3.5 h-3.5" />
+                        <span>Transcript: ON</span>
+                      </>
+                    ) : (
+                      <>
+                        <CaptionsOff className="w-3.5 h-3.5" />
+                        <span>Transcript: OFF</span>
+                      </>
+                    )}
+                  </Button>
+
+                  <div className="relative w-60 sm:w-72">
+                    <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Input
+                      type="text"
+                      value={headerSearch}
+                      onChange={(e) => setHeaderSearch(e.target.value)}
+                      placeholder="Filter calls by phone, name, source..."
+                      className="h-8 pl-8 pr-7 text-xs bg-muted/40 border-input focus:bg-background"
+                    />
+                    {headerSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setHeaderSearch('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
 
               {currentUser && (
                 <>
@@ -589,7 +622,7 @@ export default function App() {
 
           {/* Main Content Workspace */}
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <AlertBanner alertMessage={alertMessage} />
+            {activeNav !== 'dev_voice' && <AlertBanner alertMessage={alertMessage} />}
 
             {/* View 1: Live Monitor & Campaign Dialer */}
             {activeNav === 'live' && (
@@ -702,10 +735,19 @@ export default function App() {
                 </ErrorBoundary>
               </div>
             )}
+
+            {/* View 6: Isolated Dev Voice Agent Console (Port 8001) */}
+            {activeNav === 'dev_voice' && (
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                <ErrorBoundary onReset={() => handleNavChange('dev_voice')}>
+                  <DevVoiceAgentTab />
+                </ErrorBoundary>
+              </div>
+            )}
           </div>
         </SidebarInset>
       </SidebarProvider>
-      {!currentUser && <LoginModal onLoginSuccess={(u) => setCurrentUser(u)} />}
+      {!currentUser && activeNav !== 'dev_voice' && <LoginModal onLoginSuccess={(u) => setCurrentUser(u)} />}
     </TooltipProvider>
   );
 }

@@ -1,0 +1,93 @@
+company:
+  name: Swargaseema Sandalwood Farms Private Limited
+  established: 2017
+  ventures_completed_or_active: 4
+  happy_customers: "2,000+"
+  region: Hyderabad / Shadnagar / Bangalore Highway Corridor (NH-44) & RRR
+  disclaimer: "Approved venture specifications are listed here. Live plot numbers, plot-by-plot availability, and plot pricing MUST come from live CRM tools (or be marked unavailable if live CRM is not connected)."
+
+projects:
+  - property_id: VIBHAVA-PLOTS-001
+    project_name: Swargaseema Vibhava — Sandalwood Open Plots
+    venture_code: Vibhava
+    property_type: open_plot
+    location: Shadnagar Corridor (5 min from RRR, 10 min from NH-44), Hyderabad
+    city: Hyderabad
+    total_acres: 81
+    resort_acres: 3
+    plotted_acres: 78
+    total_plots: 999
+    tagline: "Breathing Is My Birth Right"
+    price_per_sq_yard_inr: null
+    starting_price_inr: null
+    pricing_note: "Plot pricing and exact unit inventory vary by facing and phase; verify with CRM or schedule a sales callback."
+    available_sizes_sq_yards: [167, 200, 250, 300, 400, 500]
+    plot_size_range_note: "166.66 to 500 sq yards (reference range)"
+    approvals: ["MUDA"]
+    rera_id: null
+    availability_status: check_crm_for_live_units
+    possession_timeline: "6-month development target"
+    brochure_available: true
+    amenities:
+      - "33% plot area & 67% green open spaces (Srivibha Sandalwood plantation with drip irrigation)"
+      - "8 acres of parks across 7 theme parks (Children's, Meditation, Open Gym, Temple, Old Age, Jogging/Walking, Central Attraction)"
+      - "Selayerlu natural flowing water stream & 100% Vaastu layout"
+      - "3-acre exclusive Resort & Clubhouse for plot owners only (no smoking, no drinking)"
+      - "60 ft main road, 40/33 ft internal roads, 30 ft sub-roads (BT roads)"
+      - "Mission Bhagiradha water pipeline, electricity, compound wall, 24/7 security"
+      - "Lifetime FREE maintenance"
+    highlights:
+      - "5 min to RRR, 10 min to NH-44, near Microsoft Data Center, 1 hr to Shamshabad Airport"
+      - "67% green cover with Srivibha sandalwood trees"
+      - "Lifetime free maintenance & owners-only resort"
+
+  - property_id: VIBHAVA-THOTA-BANGLA-002
+    project_name: Swargaseema Vibhava — Thota Bangla Farmhouse Concept
+    venture_code: Vibhava
+    property_type: thota_bangla
+    location: Vibhava Venture, Shadnagar Corridor, Hyderabad
+    city: Hyderabad
+    price_per_sq_yard_inr: null
+    starting_price_inr: null
+    pricing_note: "Custom construction rate applies (Slab Rs 4,900/SFT, Pankullu Rs 4,400/SFT; minimum 500 SFT). Verify final unit price with CRM/sales executive."
+    available_sizes_sq_yards: [445]
+    facing_spec: "South facing"
+    built_up_sft: 800
+    approvals: ["MUDA"]
+    rera_id: null
+    availability_status: check_crm_for_live_units
+    possession_timeline: "6 months construction in Vibhava"
+    brochure_available: true
+    amenities:
+      - "445 sq yards South-facing farmhouse plot with 800 SFT 1 BHK home"
+      - "Open veranda with traditional granite swing"
+      - "Toto & Jaquar sanitary fittings and Polycab electrical wiring"
+      - "Solar fencing around the plot"
+      - "ICICI Bank up to 75% loan eligible ONLY on slab houses (750+ CIBIL, Rs 50,000+ take-home salary)"
+    highlights:
+      - "445 sq yds South-facing 1 BHK Thota Bangla (800 SFT)"
+      - "Toto/Jaquar, Polycab, solar fencing, granite swing"
+      - "ICICI 75% loan eligible on slab construction"
+
+  - property_id: AMEYA-CUSTOM-HOME-003
+    project_name: Swargaseema Ameya — Rapid 1-Month Custom Homes
+    venture_code: Ameya
+    property_type: house
+    location: Adjacent Ameya Venture, Shadnagar Corridor, Hyderabad
+    city: Hyderabad
+    price_per_sq_yard_inr: null
+    starting_price_inr: 4200000
+    pricing_note: "Ameya 1-month (30-day) rapid custom home starts around Rs 42 Lakhs; slab construction Rs 4,900/SFT, pankullu Rs 4,400/SFT (minimum 500 SFT)."
+    available_sizes_sq_yards: [167, 200, 250]
+    approvals: ["MUDA"]
+    rera_id: null
+    availability_status: check_crm_for_live_units
+    possession_timeline: "1 month (30 days) construction turnaround"
+    brochure_available: true
+    amenities:
+      - "Rapid 30-day house construction option vs 6 months in Vibhava"
+      - "Minimum 500 SFT construction (slab @ Rs 4,900/SFT or pankullu @ Rs 4,400/SFT)"
+      - "ICICI up to 75% loan available only on slab houses (750+ CIBIL, Rs 50k+ salary)"
+    highlights:
+      - "1-month (30-day) custom home concept starting ~Rs 42 Lakhs"
+      - "Slab Rs 4,900/SFT | Pankullu Rs 4,400/SFT | Min 500 SFT"

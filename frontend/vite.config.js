@@ -20,6 +20,7 @@ function getBackendPort() {
 
 const backendPort = getBackendPort()
 const backendTarget = `http://127.0.0.1:${backendPort}`
+const devVoiceTarget = process.env.VITE_DEV_VOICE_API_URL || 'http://127.0.0.1:8001'
 
 // Configure Vite with dev proxy to FastAPI server and shadcn path alias
 export default defineConfig({
@@ -32,6 +33,12 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      '/dev-voice-api': {
+        target: devVoiceTarget,
+        changeOrigin: true,
+        ws: true,
+        rewrite: (reqPath) => reqPath.replace(/^\/dev-voice-api/, ''),
+      },
       '/api': {
         target: backendTarget,
         changeOrigin: true,

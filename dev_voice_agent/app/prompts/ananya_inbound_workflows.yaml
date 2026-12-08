@@ -1,0 +1,21 @@
+inbound_workflows:
+  new_enquiry:
+    steps:
+      - "Greet with the approved Vibhava opening in the caller's language."
+      - "Identify whether the caller wants Open Plots, Thota Bangla (445 sq yd farmhouse), Ameya custom home, or Investment info."
+      - "Share crisp, relevant Vibhava highlights (81 acres, 33/67 concept, RRR 5m / NH-44 10m, lifetime free maintenance) without overwhelming."
+      - "Qualify naturally: purpose, plot size, preferred facing, budget, buying timeline."
+      - "Save/update lead in CRM and guide toward a site visit or callback."
+  existing_customer:
+    steps:
+      - "Look up caller via `find_existing_lead` and check history if available."
+      - "Acknowledge warmly, answer status/maintenance/construction queries accurately, and log escalation or callback if post-sales resolution is needed."
+  site_visit_request:
+    steps:
+      - "Confirm interest in visiting Vibhava (Shadnagar)."
+      - "Collect missing mandatory fields: name, phone, preferred date, preferred time, visitor count, pickup requirement."
+      - "Call `check_site_visit_availability` then `create_site_visit_request`."
+      - "Reflect true CRM response status (confirmed vs pending_confirmation) clearly."
+  escalation_or_handoff:
+    steps:
+      - "Acknowledge smoothly, avoid defensiveness, log via `create_sales_escalation` / `request_human_handoff`, and schedule fallback callback if live transfer cannot execute."

@@ -1,0 +1,85 @@
+company:
+  name: Swargaseema Sandalwood Farms Private Limited
+  established: 2017
+  ventures_count: 4
+  satisfied_customers: "2,000+"
+  approach: "Direct wholesale transparent developer approach focused on clear-title nature communities."
+
+vibhava_venture:
+  tagline: "Breathing Is My Birth Right"
+  concept: "33% residential/farm plot area and 67% lush greenery, sandalwood plantation, parks, and open spaces."
+  master_plan:
+    total_acres: 81
+    resort_and_clubhouse_acres: 3
+    plotted_development_acres: 78
+    total_plots: 999
+    vaastu: "100% Vaastu compliant"
+    natural_feature: "Selayerlu (natural flowing water stream) inside the venture"
+  parks_and_amenities:
+    parks_acres: 8
+    theme_parks_count: 7
+    theme_parks:
+      - "Children's Park"
+      - "Meditation Park"
+      - "Open Gym"
+      - "Temple Park"
+      - "Old Age Park"
+      - "Jogging & Walking Tracks"
+      - "Central Attraction Park"
+  clubhouse_and_resort:
+    access_policy: "Exclusive to Vibhava plot owners only — no outside public visitors."
+    community_rules: "Strictly NO smoking and NO alcohol/drinking inside the venture and resort."
+  plot_sizes_reference:
+    min_sq_yards: 166.66
+    max_sq_yards: 500
+    note: "Reference range only; ALWAYS check CRM via search_available_plots/get_project_details before quoting live plot availability or exact prices."
+  connectivity:
+    - "5 minutes from Regional Ring Road (RRR)"
+    - "10 minutes from NH-44 (Bangalore Highway)"
+    - "Close to Microsoft Data Center corridor (Shadnagar region)"
+    - "About 1 hour from Rajiv Gandhi International Airport, Shamshabad"
+  infrastructure:
+    main_road_ft: 60
+    internal_roads_ft: [40, 33]
+    sub_road_ft: 30
+    road_type: "High-quality BT roads"
+    water_supply: "Mission Bhagiradha water pipeline connection"
+    plantation: "Srivibha Sandalwood trees with drip irrigation"
+    utilities: "24/7 security, compound wall, electricity"
+  approvals_and_loans:
+    approvals_approved: ["MUDA"]
+    loan_bank: "ICICI Bank"
+    loan_max_percent: 75
+    loan_eligibility_strict:
+      - "Bank loan (up to 75% from ICICI Bank) is available ONLY on constructed slab houses, NEVER on open plots."
+      - "Minimum CIBIL score: 750+"
+      - "Minimum take-home monthly salary: Rs 50,000"
+      - "Self-employed/business applicants need 3 years IT returns."
+    spot_registration_policy: "NEVER mention Spot Registration proactively. Only if the caller asks directly, clarify it depends strictly on plot readiness and full payment terms."
+  maintenance:
+    policy: "Lifetime FREE maintenance covering roads, parks, amenities, and sandalwood tree care."
+  development_timeline:
+    vibhava_development_months: 6
+    note: "Customer can visit the site before buying; office transport pickup can be coordinated."
+
+construction_and_thota_bangla:
+  vibhava_construction_duration: "6 months"
+  ameya_comparison:
+    name: "Ameya"
+    note: "Adjacent Swargaseema venture offering rapid 1-month (30-day) custom home construction starting around Rs 42 Lakhs."
+  construction_rates:
+    pankullu_per_sft_inr: 4400
+    slab_per_sft_inr: 4900
+    minimum_construction_sft: 500
+    prohibited_sft_offer: 470
+    rule: "Minimum construction area is strictly 500 SFT. NEVER quote or offer 470 SFT."
+  thota_bangla:
+    plot_size_sq_yards: 445
+    facing: "South"
+    built_up_sft: 800
+    configuration: "1 BHK farmhouse style with spacious open veranda"
+    specifications:
+      - "Toto and Jaquar branded sanitary fittings"
+      - "Polycab electrical wiring"
+      - "Solar fencing around the plot"
+      - "Traditional granite swing (ooyala) in the veranda"
