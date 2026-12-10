@@ -7,7 +7,7 @@ from pathlib import Path
 import time
 from typing import Any, Callable, Dict, List, Optional
 from dotenv import load_dotenv
-from google.genai import Client
+from google.genai import Client, types
 from loguru import logger
 from starlette.websockets import WebSocket
 
@@ -162,6 +162,194 @@ def rotate_gemini_api_key(reason: str = "quota/error") -> str:
     )
     return GEMINI_API_KEYS[new_idx]
 
+# Detect clean audio MIME type from file magic bytes or HTTP Content-Type
+def detect_audio_mime_type(audio_bytes: bytes, content_type: str = "") -> str:
+    if audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE":
+        return "audio/wav"
+    if audio_bytes[:3] == b"ID3" or (len(audio_bytes) >= 2 and audio_bytes[0] == 0xFF and (audio_bytes[1] & 0xE0) == 0xE0):
+        return "audio/mpeg"
+    if audio_bytes[:4] == b"OggS":
+        return "audio/ogg"
+    if audio_bytes[:4] == b"fLaC":
+        return "audio/flac"
+    clean_ct = (content_type or "").split(";")[0].strip().lower()
+    if clean_ct.startswith("audio/"):
+        if clean_ct in ("audio/x-wav", "audio/wave"):
+            return "audio/wav"
+        if clean_ct == "audio/mp3":
+            return "audio/mpeg"
+        return clean_ct
+    return "audio/mpeg"
+
+# Shared Gemini JSON generation helper with model fallback, fast timeout, minimal thinking, and API key rotation
+async def _call_gemini_json_with_fallback(contents: List[Any], op_label: str = "transcription") -> Any:
+    if not GEMINI_API_KEYS:
+        raise ValueError("No Gemini API keys configured in environment.")
+
+    primary_model = os.getenv("GEMINI_TRANSCRIBE_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    candidate_models = [primary_model]
+    for fallback_model in (
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash",
+    ):
+        if fallback_model not in candidate_models:
+            candidate_models.append(fallback_model)
+
+    last_error: Optional[Exception] = None
+    for idx, model_name in enumerate(candidate_models):
+        is_last_model = idx == len(candidate_models) - 1
+        max_attempts = max(1, len(GEMINI_API_KEYS))
+        transient_retries = 0
+        attempt = 0
+        use_thinking_minimal = True
+        while attempt < max_attempts:
+            api_key = get_gemini_api_key()
+            t0 = time.perf_counter()
+            try:
+                def _run_sync() -> str:
+                    client = Client(
+                        api_key=api_key,
+                        http_options=types.HttpOptions(timeout=25000),
+                    )
+                    cfg_kwargs: Dict[str, Any] = {
+                        "temperature": 0.1,
+                        "response_mime_type": "application/json",
+                    }
+                    if use_thinking_minimal:
+                        cfg_kwargs["thinking_config"] = types.ThinkingConfig(
+                            thinking_level=types.ThinkingLevel.MINIMAL
+                        )
+                    resp = client.models.generate_content(
+                        model=model_name,
+                        contents=contents,
+                        config=types.GenerateContentConfig(**cfg_kwargs),
+                    )
+                    return resp.text or "[]"
+
+                raw_text = await asyncio.wait_for(asyncio.to_thread(_run_sync), timeout=28.0)
+                logger.info(f"Gemini {op_label} succeeded with {model_name} in {time.perf_counter() - t0:.2f}s")
+                cleaned = raw_text.strip()
+                if cleaned.startswith("```"):
+                    cleaned = cleaned.strip("`")
+                    if cleaned.lower().startswith("json"):
+                        cleaned = cleaned[4:].strip()
+                return json.loads(cleaned)
+            except Exception as exc:
+                last_error = exc
+                err_str = str(exc).lower()
+                if use_thinking_minimal and ("thinking" in err_str or "invalid_argument" in err_str):
+                    use_thinking_minimal = False
+                    continue
+                is_quota_or_auth = any(m in err_str for m in [
+                    "429", "resource_exhausted", "quota", "403", "permission_denied", "unauthenticated"
+                ])
+                if is_quota_or_auth and attempt < max_attempts - 1:
+                    rotate_gemini_api_key(f"On-demand {op_label} quota/auth error: {exc}")
+                    attempt += 1
+                    continue
+                is_transient = isinstance(exc, asyncio.TimeoutError) or any(m in err_str for m in [
+                    "503", "unavailable", "high demand", "overloaded", "500", "internal", "timeout", "timed out", "try again"
+                ])
+                if is_transient:
+                    if is_last_model and transient_retries < 1:
+                        transient_retries += 1
+                        logger.warning(f"Gemini {op_label} model {model_name} temporarily unavailable ({exc}); retrying in 1.5s")
+                        await asyncio.sleep(1.5)
+                        continue
+                    logger.warning(f"Gemini {op_label} model {model_name} slow/overloaded ({exc}); switching to next model")
+                    break
+                is_model_error = any(m in err_str for m in ["404", "not_found", "not found", "unsupported"])
+                if is_model_error:
+                    logger.warning(f"Gemini {op_label} model {model_name} unavailable ({exc}); trying fallback model")
+                    break
+                raise
+    if last_error:
+        raise last_error
+    return []
+
+def _normalize_transcript_turns(parsed: Any) -> List[Dict[str, Any]]:
+    if isinstance(parsed, dict):
+        parsed = parsed.get("turns") or parsed.get("transcripts") or []
+    if not isinstance(parsed, list):
+        return []
+    turns: List[Dict[str, Any]] = []
+    now_ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        role_raw = str(item.get("role", "")).strip().lower()
+        role = "agent" if role_raw in ("agent", "ai", "assistant", "bot", "ananya") else "caller"
+        txt = str(item.get("text") or item.get("content") or "").strip()
+        if txt:
+            turns.append({"role": role, "text": txt, "timestamp": item.get("timestamp") or now_ts})
+    return turns
+
+# Transcribe a single call's recorded audio bytes on demand using Gemini multimodal generate_content
+async def transcribe_audio_bytes_with_gemini(
+    audio_bytes: bytes,
+    content_type: str = "",
+    target_language: str = "original",
+) -> List[Dict[str, Any]]:
+    if not audio_bytes:
+        return []
+
+    mime_type = detect_audio_mime_type(audio_bytes, content_type)
+    if str(target_language).strip().lower() == "english":
+        lang_instruction = (
+            "Transcribe the complete conversation chronologically and translate every spoken turn into clear, natural English. "
+            "All output text must be in English."
+        )
+    else:
+        lang_instruction = (
+            "Transcribe the complete conversation chronologically in the exact spoken language(s) "
+            "(Telugu, Hindi, English, or mixed as spoken)."
+        )
+
+    prompt = (
+        "Listen carefully to this phone call recording between an AI voice agent ('Ananya' from Swargaseema) "
+        "and a customer/caller.\n"
+        f"{lang_instruction}\n"
+        "Label each turn's role as 'agent' (the female AI voice agent speaking for Swargaseema) or 'caller' (the customer).\n"
+        "Return ONLY a valid JSON array of objects with keys 'role' ('agent' or 'caller') and 'text' (spoken words). "
+        "If there is no intelligible speech (only silence or ringing), return []."
+    )
+    parsed = await _call_gemini_json_with_fallback(
+        [types.Part.from_bytes(data=audio_bytes, mime_type=mime_type), prompt],
+        op_label="transcription",
+    )
+    return _normalize_transcript_turns(parsed)
+
+# Translate existing conversation transcript turns into clear English using Gemini text-only call
+async def translate_turns_to_english_with_gemini(turns: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if not turns:
+        return []
+    compact_turns = [
+        {
+            "role": "agent" if str(t.get("role", "")).lower() == "agent" else "caller",
+            "text": str(t.get("text") or t.get("content") or "").strip(),
+        }
+        for t in turns
+        if str(t.get("text") or t.get("content") or "").strip()
+    ]
+    if not compact_turns:
+        return []
+
+    prompt = (
+        "Translate this phone call transcript between an AI voice agent ('agent') and a customer ('caller') "
+        "into clear, natural English.\n"
+        "Preserve the exact turn order and 'role' values ('agent' or 'caller').\n"
+        "Return ONLY a valid JSON array of objects with keys 'role' and 'text' (in English).\n\n"
+        f"Input transcript JSON:\n{json.dumps(compact_turns, ensure_ascii=False)}"
+    )
+    parsed = await _call_gemini_json_with_fallback([prompt], op_label="translation")
+    translated = _normalize_transcript_turns(parsed)
+    for idx, item in enumerate(translated):
+        if idx < len(turns) and turns[idx].get("timestamp"):
+            item["timestamp"] = turns[idx]["timestamp"]
+    return translated
+
 # Build and execute the real-time Pipecat agent for an incoming Vobiz stream
 async def run_vobiz_agent(
     websocket: WebSocket,
@@ -173,8 +361,12 @@ async def run_vobiz_agent(
     vobiz_auth_token: Optional[str] = None,
 ) -> None:
     tracer = diagnostics.get_tracer(call_uuid, phone_number, batch_id=batch_id)
+    transcript_enabled = db.is_transcript_enabled()
     asyncio.create_task(asyncio.to_thread(db.record_call_start, call_uuid, phone_number=phone_number, batch_id=batch_id))
-    logger.info(f"Starting Pipecat voice agent for call {call_uuid} ({phone_number}, batch={batch_id}, template={template_id})")
+    logger.info(
+        f"Starting Pipecat voice agent for call {call_uuid} ({phone_number}, batch={batch_id}, template={template_id}, "
+        f"transcript={'ENABLED' if transcript_enabled else 'DISABLED - low-cost Gemini mode'})"
+    )
 
     # Resolve dynamic campaign template and greeting for this batch or call
     batch_doc = db.get_batch(batch_id) if batch_id else None
@@ -247,12 +439,14 @@ async def run_vobiz_agent(
     is_agent_speaking: bool = False
     last_customer_speech_time: List[float] = [0.0]
     is_customer_speaking: List[bool] = [False]
+    speech_frames_streak: List[int] = [0]
     vad_buffer: bytearray = bytearray()
     vad_analyzer = SileroVADAnalyzer(sample_rate=16000)
     vad_analyzer.set_sample_rate(16000)
 
     # Passive Silero VAD monitor for real-time customer voice detection
     def handle_inbound_pcm(chunk: bytes):
+        nonlocal silence_state
         vad_buffer.extend(chunk)
         while len(vad_buffer) >= 1024:
             window = bytes(vad_buffer[:1024])
@@ -261,8 +455,21 @@ async def run_vobiz_agent(
             if conf >= 0.45:
                 last_customer_speech_time[0] = time.time()
                 is_customer_speaking[0] = True
-            elif time.time() - last_customer_speech_time[0] > 0.6:
-                is_customer_speaking[0] = False
+                if conf >= 0.55 and not is_agent_speaking:
+                    speech_frames_streak[0] += 1
+                    if speech_frames_streak[0] >= 6:
+                        tracer.caller_speech_detected = True
+                        if not transcript_enabled and not farewell_concluded and silence_state != "TERMINATED":
+                            if silence_hangup_task[0] and not silence_hangup_task[0].done():
+                                silence_hangup_task[0].cancel()
+                            if silence_state in ("STAGE_1_WAITING", "STAGE_2_WAITING", "PROACTIVE_PROMPT_PENDING", "CLOSING_PENDING"):
+                                start_silence_timer(stage=1, timeout_sec=15.0)
+                else:
+                    speech_frames_streak[0] = 0
+            else:
+                speech_frames_streak[0] = 0
+                if time.time() - last_customer_speech_time[0] > 0.6:
+                    is_customer_speaking[0] = False
 
     serializer.on_inbound_audio = handle_inbound_pcm
 
@@ -467,6 +674,10 @@ async def run_vobiz_agent(
     # Automatic fallback rotation: if initial connection fails due to quota or auth, retry with fallback keys
     orig_conn_task_handler = llm._connection_task_handler
     async def resilient_connection_task_handler(config):
+        if not transcript_enabled:
+            # Omit input/output audio transcription from Gemini Live setup to eliminate transcription token cost
+            config.input_audio_transcription = None
+            config.output_audio_transcription = None
         max_attempts = len(GEMINI_API_KEYS)
         for attempt in range(max_attempts):
             try:
@@ -523,18 +734,22 @@ async def run_vobiz_agent(
         if silence_state in ("STAGE_2_WAITING", "CLOSING_PENDING"):
             tracer.record_event(
                 "disconnect_cancelled_customer_spoke",
-                {"previous_state": silence_state, "text": (message.content or "")[:60]},
+                {"previous_state": silence_state, "text": ((message.content or "")[:60] if transcript_enabled else "")},
             )
         silence_state = "IDLE"
 
         if message and message.content:
             text = message.content.strip()
-            logger.info(f"[Caller] {text}")
             tracer.turns_count += 1
+            tracer.caller_speech_detected = True
             current_language = detect_spoken_language(text, current_language)
-            tracer.record_event("customer_turn_completed", {"text": text[:60]})
-            tracer.record_event("meaningful_speech_detected", {"text": text[:60], "language": current_language})
-            db.append_transcript(call_uuid, "caller", text)
+            if transcript_enabled and db.is_transcript_enabled():
+                logger.info(f"[Caller] {text}")
+                tracer.record_event("customer_turn_completed", {"text": text[:60]})
+                tracer.record_event("meaningful_speech_detected", {"text": text[:60], "language": current_language})
+                db.append_transcript(call_uuid, "caller", text)
+            else:
+                tracer.record_event("customer_turn_completed", {})
 
     # Pause silence timer while agent is speaking
     @assistant_aggregator.event_handler("on_assistant_turn_started")
@@ -551,13 +766,20 @@ async def run_vobiz_agent(
         nonlocal is_agent_speaking, silence_state, current_language
         is_agent_speaking = False
         serializer.agent_speaking_started_at = 0.0
-        if message and message.content:
-            text = message.content.strip()
-            logger.info(f"[Agent] {text}")
+        has_text = bool(message and message.content and message.content.strip())
+        if has_text or not transcript_enabled:
             tracer.turns_count += 1
-            tracer.record_event("agent_turn_completed", {"text": text[:60]})
-            db.append_transcript(call_uuid, "agent", text)
-            current_language = detect_spoken_language(text, current_language)
+            if has_text:
+                text = message.content.strip()
+                current_language = detect_spoken_language(text, current_language)
+                if transcript_enabled and db.is_transcript_enabled():
+                    logger.info(f"[Agent] {text}")
+                    tracer.record_event("agent_turn_completed", {"text": text[:60]})
+                    db.append_transcript(call_uuid, "agent", text)
+                else:
+                    tracer.record_event("agent_turn_completed", {})
+            else:
+                tracer.record_event("agent_turn_completed", {})
 
             if farewell_concluded or silence_state == "TERMINATED":
                 if silence_hangup_task[0] and not silence_hangup_task[0].done():
@@ -629,9 +851,12 @@ async def run_vobiz_agent(
         logger.info(f"[TIMING] [{call_uuid[:8]}] 4. Greeting playback start at {t_greet_start:.3f} (+{t_greet_start - t_ans:.3f}s from answer)")
         tracer.record_event("greeting_playback_start", {"elapsed_from_answer": round(t_greet_start - t_ans, 3)})
 
-        asyncio.create_task(asyncio.to_thread(db.append_transcript, call_uuid, "agent", active_greeting))
+        if transcript_enabled and db.is_transcript_enabled():
+            asyncio.create_task(asyncio.to_thread(db.append_transcript, call_uuid, "agent", active_greeting))
+            tracer.record_event("agent_turn_completed", {"text": active_greeting[:60]})
+        else:
+            tracer.record_event("agent_turn_completed", {})
         tracer.turns_count += 1
-        tracer.record_event("agent_turn_completed", {"text": active_greeting[:60]})
 
         chunk = 1280
         frame_sec = 0.04

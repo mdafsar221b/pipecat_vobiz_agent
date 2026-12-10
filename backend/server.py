@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qsl
 
 from dotenv import load_dotenv
@@ -59,7 +59,7 @@ if "sentencex" not in sys.modules:
 import db
 import diagnostics
 import vobiz_api
-from agent import run_vobiz_agent
+from agent import run_vobiz_agent, transcribe_audio_bytes_with_gemini, translate_turns_to_english_with_gemini
 from dialer import dialer, manager as dialer_manager
 
 # Resolve dialer instance for the requesting operator
@@ -114,6 +114,8 @@ async def lifespan(app: FastAPI):
     logging.getLogger("uvicorn.access").addFilter(PollingEndpointFilter())
     logger.info("Initializing database and agent components...")
     db.get_collection()
+    t_enabled = db.is_transcript_enabled()
+    logger.info(f"Global transcript mode: {'ENABLED' if t_enabled else 'DISABLED (low-cost Gemini mode)'}")
     logger.info(f"Pipecat Vobiz Server active at {get_public_url() or f'http://127.0.0.1:{PORT}'}")
     yield
     logger.info("Server shutting down cleanly...")
@@ -401,6 +403,25 @@ async def trigger_dial(request: Request):
         except Exception as exc:
             return JSONResponse(status_code=500, content={"ok": False, "error": str(exc)})
 
+# Retrieve global transcript setting
+@app.get("/api/settings/transcript")
+async def get_transcript_setting():
+    return {"ok": True, "transcript_enabled": db.is_transcript_enabled()}
+
+# Toggle global transcript setting (also controls Gemini Live audio transcription cost)
+@app.post("/api/settings/transcript")
+async def set_transcript_setting(request: Request):
+    payload = await parse_params(request)
+    raw_val = payload.get("enabled") if "enabled" in payload else payload.get("transcript_enabled")
+    if isinstance(raw_val, str):
+        enabled = raw_val.strip().lower() in ("1", "true", "yes", "on")
+    elif raw_val is None:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "Missing 'enabled' boolean"})
+    else:
+        enabled = bool(raw_val)
+    val = db.set_transcript_enabled(enabled)
+    return {"ok": True, "transcript_enabled": val}
+
 # Retrieve dialer and campaign status for UI HUD
 @app.get("/api/campaign/status")
 async def get_campaign_status(request: Request):
@@ -584,9 +605,8 @@ async def delete_campaign_batch(batch_id: str, request: Request):
         d.reset()
     return {"ok": success}
 
-# Proxy authenticated audio recording from Vobiz
-@app.get("/api/recording/{call_uuid}")
-async def get_recording(call_uuid: str):
+# Fetch authenticated call recording bytes from Vobiz
+async def fetch_call_recording_bytes(call_uuid: str) -> Tuple[Optional[bytes], Optional[str], Optional[str], int]:
     doc = db.get_call(call_uuid)
     rec_url = (doc.get("recording_url") or doc.get("recordingUrl")) if doc else None
 
@@ -608,22 +628,131 @@ async def get_recording(call_uuid: str):
             logger.warning(f"Error querying Vobiz recording API for {call_uuid}: {exc}")
 
     if not rec_url:
-        return Response(content="No recording available for this call", status_code=404)
+        return None, None, "No recording available for this call", 404
 
     try:
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
             resp = await client.get(rec_url, headers=vobiz_api.get_headers())
             if resp.status_code != 200:
                 logger.warning(f"Recording fetch returned {resp.status_code} for {rec_url}")
-                return Response(content="Recording not available from provider", status_code=502)
-            return Response(
-                content=resp.content,
-                media_type=resp.headers.get("content-type", "audio/mpeg"),
-                headers={"Accept-Ranges": "bytes"},
-            )
+                return None, None, "Recording not available from provider", 502
+            return resp.content, resp.headers.get("content-type", "audio/mpeg"), None, 200
     except Exception as exc:
         logger.error(f"Failed to fetch recording {rec_url}: {exc}")
-        return Response(content="Failed to retrieve recording", status_code=502)
+        return None, None, "Failed to retrieve recording", 502
+
+# Proxy authenticated audio recording from Vobiz
+@app.get("/api/recording/{call_uuid}")
+async def get_recording(call_uuid: str):
+    content, media_type, err_msg, status_code = await fetch_call_recording_bytes(call_uuid)
+    if content is None:
+        return Response(content=err_msg or "No recording available", status_code=status_code)
+    return Response(
+        content=content,
+        media_type=media_type or "audio/mpeg",
+        headers={"Accept-Ranges": "bytes"},
+    )
+
+# Transcribe a specific call's recorded audio (or translate to English) on-demand using Gemini
+@app.post("/api/calls/{call_uuid}/transcribe")
+async def transcribe_call_audio(call_uuid: str, request: Request):
+    force = False
+    language = "original"
+    try:
+        payload = await parse_params(request)
+        raw_force = payload.get("force")
+        if isinstance(raw_force, str):
+            force = raw_force.strip().lower() in ("1", "true", "yes")
+        else:
+            force = bool(raw_force)
+        raw_lang = str(payload.get("language") or "original").strip().lower()
+        if raw_lang in ("en", "english"):
+            language = "english"
+    except Exception:
+        pass
+
+    existing_doc = db.find_call_doc(
+        call_uuid,
+        {"_id": 0, "manual_transcripts": 1, "manual_transcripts_en": 1, "transcripts": 1},
+    )
+    cached_orig = (existing_doc or {}).get("manual_transcripts") or []
+    cached_en = (existing_doc or {}).get("manual_transcripts_en") or []
+    live_turns = (existing_doc or {}).get("transcripts") or []
+
+    if language == "english":
+        if cached_en and not force:
+            return {
+                "ok": True,
+                "call_uuid": call_uuid,
+                "language": "english",
+                "turns": cached_en,
+                "cached": True,
+                "has_english_transcript": True,
+            }
+
+        source_turns = cached_orig or (live_turns if db.is_transcript_enabled() else [])
+        if source_turns and not force:
+            try:
+                en_turns = await translate_turns_to_english_with_gemini(source_turns)
+                db.save_manual_transcript(call_uuid, en_turns, language="english")
+                return {
+                    "ok": True,
+                    "call_uuid": call_uuid,
+                    "language": "english",
+                    "turns": en_turns,
+                    "cached": False,
+                    "has_english_transcript": True,
+                }
+            except Exception as exc:
+                logger.error(f"On-demand English translation failed for {call_uuid}: {exc}")
+                return JSONResponse(status_code=500, content={"ok": False, "error": f"English translation failed: {exc}"})
+
+        audio_bytes, media_type, err_msg, status_code = await fetch_call_recording_bytes(call_uuid)
+        if audio_bytes is None:
+            return JSONResponse(status_code=status_code, content={"ok": False, "error": err_msg or "No recording available for this call"})
+        try:
+            en_turns = await transcribe_audio_bytes_with_gemini(audio_bytes, media_type or "audio/mpeg", target_language="english")
+            db.save_manual_transcript(call_uuid, en_turns, language="english")
+            return {
+                "ok": True,
+                "call_uuid": call_uuid,
+                "language": "english",
+                "turns": en_turns,
+                "cached": False,
+                "has_english_transcript": True,
+            }
+        except Exception as exc:
+            logger.error(f"On-demand English transcription failed for {call_uuid}: {exc}")
+            return JSONResponse(status_code=500, content={"ok": False, "error": f"Transcription failed: {exc}"})
+
+    if cached_orig and not force:
+        return {
+            "ok": True,
+            "call_uuid": call_uuid,
+            "language": "original",
+            "turns": cached_orig,
+            "cached": True,
+            "has_manual_transcript": True,
+        }
+
+    audio_bytes, media_type, err_msg, status_code = await fetch_call_recording_bytes(call_uuid)
+    if audio_bytes is None:
+        return JSONResponse(status_code=status_code, content={"ok": False, "error": err_msg or "No recording available for this call"})
+
+    try:
+        turns = await transcribe_audio_bytes_with_gemini(audio_bytes, media_type or "audio/mpeg", target_language="original")
+        db.save_manual_transcript(call_uuid, turns, language="original", clear_english=force)
+        return {
+            "ok": True,
+            "call_uuid": call_uuid,
+            "language": "original",
+            "turns": turns,
+            "cached": False,
+            "has_manual_transcript": True,
+        }
+    except Exception as exc:
+        logger.error(f"On-demand audio transcription failed for {call_uuid}: {exc}")
+        return JSONResponse(status_code=500, content={"ok": False, "error": f"Transcription failed: {exc}"})
 
 # Retrieve global disposition and status metrics for all calls
 @app.get("/api/calls/stats")

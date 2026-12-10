@@ -13,6 +13,7 @@ import {
   Pause,
   Pencil,
   X,
+  Captions,
 } from 'lucide-react';
 import {
   Table,
@@ -63,21 +64,137 @@ export default function CallsTable({
   onToggleSelectAll,
   onCallUpdated,
   containerClassName = 'max-h-[calc(100vh-220px)]',
+  transcriptEnabled = false,
 }) {
   const [inspectingCall, setInspectingCall] = useState(null);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const [activeDrawerTab, setActiveDrawerTab] = useState('transcript');
+  const [transcribingUuid, setTranscribingUuid] = useState(null);
+  const [transcribeError, setTranscribeError] = useState('');
+  const [transcriptOverrides, setTranscriptOverrides] = useState({});
+  const [englishOverrides, setEnglishOverrides] = useState({});
+  const [transcriptLang, setTranscriptLang] = useState('original');
 
-  const handleOpenInspect = async (callWithOverrides) => {
-    setInspectingCall(callWithOverrides);
+  const handleTranscribeCall = async (callObj, force = false, language = 'original') => {
+    const uuid = callObj?.call_uuid || callObj?.callId || callObj?.uuid;
+    if (!uuid || transcribingUuid === uuid) return;
+    setActiveDrawerTab('transcript');
+    setTranscriptLang(language);
+    setTranscribeError('');
+    setTranscribingUuid(uuid);
+    try {
+      const res = await fetch(`/api/calls/${encodeURIComponent(uuid)}/transcribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force, language }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      const turns = Array.isArray(data.turns) ? data.turns : [];
+      if (language === 'english') {
+        setEnglishOverrides((prev) => ({ ...prev, [uuid]: turns }));
+        setInspectingCall((prev) =>
+          prev && (prev.call_uuid === uuid || prev.callId === uuid)
+            ? { ...prev, manual_transcripts_en: turns, english_turns: turns, has_english_transcript: true }
+            : prev
+        );
+        onCallUpdated?.(uuid, { has_english_transcript: true, english_turns: turns, manual_transcripts_en: turns });
+      } else {
+        setTranscriptOverrides((prev) => ({ ...prev, [uuid]: turns }));
+        if (force) {
+          setEnglishOverrides((prev) => {
+            const next = { ...prev };
+            delete next[uuid];
+            return next;
+          });
+        }
+        setInspectingCall((prev) =>
+          prev && (prev.call_uuid === uuid || prev.callId === uuid)
+            ? {
+                ...prev,
+                manual_transcripts: turns,
+                has_manual_transcript: true,
+                turns,
+                ...(force ? { manual_transcripts_en: [], english_turns: [], has_english_transcript: false } : {}),
+              }
+            : prev
+        );
+        onCallUpdated?.(uuid, { has_manual_transcript: true, manual_transcripts: turns, turns });
+      }
+    } catch (err) {
+      setTranscribeError(err.message || 'Failed to transcribe call audio');
+    } finally {
+      setTranscribingUuid((curr) => (curr === uuid ? null : curr));
+    }
+  };
+
+  const handleSwitchTranscriptLanguage = (callObj, targetLang) => {
+    const uuid = callObj?.call_uuid || callObj?.callId || callObj?.uuid;
+    setTranscriptLang(targetLang);
+    setTranscribeError('');
+    if (!uuid) return;
+    if (targetLang === 'english') {
+      const existingEn =
+        englishOverrides[uuid] ||
+        callObj?.english_turns ||
+        callObj?.manual_transcripts_en ||
+        [];
+      if (existingEn.length === 0) {
+        handleTranscribeCall(callObj, false, 'english');
+      }
+    } else {
+      const existingOrig =
+        transcriptOverrides[uuid] ||
+        callObj?.manual_transcripts ||
+        (transcriptEnabled ? (callObj?.transcripts || callObj?.turns) : (callObj?.has_manual_transcript ? callObj?.turns : [])) ||
+        [];
+      if (existingOrig.length === 0) {
+        handleTranscribeCall(callObj, false, 'original');
+      }
+    }
+  };
+
+  const handleOpenInspect = async (callWithOverrides, { autoTranscribe = false } = {}) => {
     const uuid = callWithOverrides.call_uuid || callWithOverrides.callId || callWithOverrides.uuid;
-    if (uuid && (!callWithOverrides.turns?.length && !callWithOverrides.transcripts?.length)) {
+    const cachedOrig = uuid ? transcriptOverrides[uuid] : undefined;
+    const cachedEn = uuid ? englishOverrides[uuid] : undefined;
+
+    setInspectingCall(callWithOverrides);
+    setTranscribeError('');
+    if (autoTranscribe) {
+      setActiveDrawerTab('transcript');
+    }
+
+    let resolvedCall = callWithOverrides;
+    const hasLocalOrig = Boolean(
+      (cachedOrig && cachedOrig.length > 0) ||
+      callWithOverrides.manual_transcripts?.length ||
+      (transcriptEnabled && (callWithOverrides.transcripts?.length || callWithOverrides.turns?.length))
+    );
+    const hasLocalEn = Boolean(
+      (cachedEn && cachedEn.length > 0) ||
+      callWithOverrides.manual_transcripts_en?.length ||
+      callWithOverrides.english_turns?.length
+    );
+
+    if (uuid && !hasLocalOrig && !hasLocalEn) {
       setIsLoadingDetail(true);
       try {
         const res = await fetch(`/api/calls/${encodeURIComponent(uuid)}`);
         if (res.ok) {
           const data = await res.json();
           if (data.ok && data.call) {
+            resolvedCall = { ...callWithOverrides, ...data.call };
+            const fetchedOrig = data.call.manual_transcripts || data.call.turns || [];
+            const fetchedEn = data.call.manual_transcripts_en || data.call.english_turns || [];
+            if (fetchedOrig.length > 0) {
+              setTranscriptOverrides((prev) => ({ ...prev, [uuid]: fetchedOrig }));
+            }
+            if (fetchedEn.length > 0) {
+              setEnglishOverrides((prev) => ({ ...prev, [uuid]: fetchedEn }));
+            }
             setInspectingCall((prev) => (prev && (prev.call_uuid === uuid || prev.callId === uuid) ? { ...prev, ...data.call } : prev));
           }
         }
@@ -86,6 +203,27 @@ export default function CallsTable({
       } finally {
         setIsLoadingDetail(false);
       }
+    }
+
+    const finalOrig =
+      (uuid && transcriptOverrides[uuid]) ||
+      resolvedCall.manual_transcripts ||
+      (transcriptEnabled ? (resolvedCall.transcripts || resolvedCall.turns) : (resolvedCall.has_manual_transcript ? resolvedCall.turns : [])) ||
+      [];
+    const finalEn =
+      (uuid && englishOverrides[uuid]) ||
+      resolvedCall.english_turns ||
+      resolvedCall.manual_transcripts_en ||
+      [];
+
+    if (finalOrig.length === 0 && finalEn.length > 0) {
+      setTranscriptLang('english');
+    } else {
+      setTranscriptLang('original');
+    }
+
+    if (autoTranscribe && uuid && finalOrig.length === 0 && finalEn.length === 0) {
+      handleTranscribeCall(resolvedCall, false, 'original');
     }
   };
 
@@ -174,13 +312,13 @@ export default function CallsTable({
         audioPlayerRef.current.pause();
         setIsPlaying(false);
       } else {
-        audioPlayerRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+        audioPlayerRef.current.play().then(() => setIsPlaying(true)).catch(() => { });
       }
     } else {
       setPlayingUuid(callUuid);
       audioPlayerRef.current.src = `/api/recording/${encodeURIComponent(callUuid)}`;
       audioPlayerRef.current.currentTime = 0;
-      audioPlayerRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
+      audioPlayerRef.current.play().then(() => setIsPlaying(true)).catch(() => { });
     }
   };
 
@@ -235,7 +373,11 @@ export default function CallsTable({
               <TableRow>
                 <TableCell colSpan={colSpanCount} className="text-center py-12 text-muted-foreground">
                   <RefreshCw className="w-6 h-6 animate-spin text-[#008792] mx-auto mb-2" />
-                  <span className="text-xs font-medium">Fetching call audio telemetry and transcripts...</span>
+                  <span className="text-xs font-medium">
+                    {transcriptEnabled
+                      ? 'Fetching call audio telemetry and transcripts...'
+                      : 'Fetching call audio telemetry...'}
+                  </span>
                 </TableCell>
               </TableRow>
             ) : calls.length === 0 ? (
@@ -292,6 +434,10 @@ export default function CallsTable({
                 const inBytes = am.inbound_bytes || 0;
                 const outBytes = am.outbound_bytes || 0;
                 const hasRecording = Boolean(recUrl || (durationSec > 5 && (inBytes > 0 || outBytes > 0)));
+                const canTranscribe = Boolean(
+                  !String(callUuid).startsWith('pending-') &&
+                  (hasRecording || durationSec > 0 || entry.has_manual_transcript)
+                );
 
                 const isChecked = selectedUuids ? selectedUuids.has(callUuid) : false;
                 const isSelected = inspectingCall?.call_uuid === callUuid;
@@ -417,6 +563,25 @@ export default function CallsTable({
                           <span className="text-[11px] text-muted-foreground/40 italic pr-1">--</span>
                         )}
 
+                        {canTranscribe && (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => handleOpenInspect(callWithOverrides, { autoTranscribe: true })}
+                            disabled={transcribingUuid === callUuid}
+                            className={cn(
+                              "h-6 px-2 gap-1 text-[11px] font-medium cursor-pointer",
+                              (entry.has_manual_transcript || transcriptOverrides[callUuid]?.length > 0)
+                                ? "border-[#008792]/40 bg-[#008792]/10 text-[#008792]"
+                                : "hover:border-[#008792] hover:text-[#008792]"
+                            )}
+                            title="Transcribe this call's audio"
+                          >
+                            <Captions className={cn("w-3 h-3", transcribingUuid === callUuid && "animate-pulse")} />
+                            <span>{transcribingUuid === callUuid ? '...' : 'Transcript'}</span>
+                          </Button>
+                        )}
+
                         {/* Quick Edit Disposition & Callback */}
                         <Button
                           size="xs"
@@ -476,9 +641,23 @@ export default function CallsTable({
             const custName = overrides.customer_name !== undefined ? overrides.customer_name : (inspectingCall.customer_name || '');
             const callForEdit = { ...inspectingCall, ...overrides, disposition: effectiveDisp, callback_time: cbTime, customer_name: custName };
             const hasRec = Boolean(recUrl || (durSec > 5 && (inB > 0 || outB > 0)));
-            const turns = (inspectingCall.transcripts && inspectingCall.transcripts.length > 0)
-              ? inspectingCall.transcripts
-              : (inspectingCall.turns || []);
+            const canTranscribeDrawer = Boolean(
+              targetUuid &&
+              !String(targetUuid).startsWith('pending-') &&
+              (hasRec || durSec > 0 || inspectingCall.has_manual_transcript)
+            );
+            const overrideTurns = transcriptOverrides[targetUuid];
+            const manualTurns = inspectingCall.manual_transcripts || [];
+            const liveTurns = transcriptEnabled
+              ? ((inspectingCall.transcripts && inspectingCall.transcripts.length > 0)
+                ? inspectingCall.transcripts
+                : (inspectingCall.turns || []))
+              : (inspectingCall.has_manual_transcript ? (inspectingCall.turns || []) : []);
+            const origTurns = overrideTurns !== undefined ? overrideTurns : (manualTurns.length > 0 ? manualTurns : liveTurns);
+            const enTurns = englishOverrides[targetUuid] || inspectingCall.english_turns || inspectingCall.manual_transcripts_en || [];
+            const turns = transcriptLang === 'english' ? enTurns : origTurns;
+            const isTranscribingThis = transcribingUuid === targetUuid;
+            const effectiveDrawerTab = activeDrawerTab;
             const rawFlow = inspectingCall.callFlow || inspectingCall.events || [];
             const events = rawFlow.map((ev) => ({
               kind: ev.type || ev.event || ev.kind || 'event',
@@ -583,16 +762,37 @@ export default function CallsTable({
                           <Volume2 className="w-3.5 h-3.5 text-[#008792]" />
                           <span>Call Audio Recording</span>
                         </span>
-                        <a
-                          href={`/api/recording/${encodeURIComponent(targetUuid)}`}
-                          download={`${targetUuid}.wav`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-[11px] text-[#008792] hover:underline flex items-center gap-1 font-medium"
-                        >
-                          <Download className="w-3 h-3" />
-                          <span>Download WAV</span>
-                        </a>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => handleTranscribeCall(inspectingCall, turns.length > 0, transcriptLang)}
+                            disabled={isTranscribingThis}
+                            className="h-6 px-2 gap-1 text-[11px] font-semibold border-[#008792]/40 text-[#008792] hover:bg-[#008792]/10 cursor-pointer"
+                          >
+                            {isTranscribingThis ? (
+                              <>
+                                <RefreshCw className="w-3 h-3 animate-spin" />
+                                <span>{transcriptLang === 'english' ? 'Translating...' : 'Transcribing...'}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Captions className="w-3 h-3" />
+                                <span>{turns.length > 0 ? 'Re-transcribe' : 'Audio to Transcript'}</span>
+                              </>
+                            )}
+                          </Button>
+                          <a
+                            href={`/api/recording/${encodeURIComponent(targetUuid)}`}
+                            download={`${targetUuid}.wav`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[11px] text-[#008792] hover:underline flex items-center gap-1 font-medium"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Download WAV</span>
+                          </a>
+                        </div>
                       </div>
                       <audio
                         controls
@@ -602,9 +802,23 @@ export default function CallsTable({
                       />
                     </div>
                   ) : (
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground py-0.5">
-                      <Volume2 className="w-3.5 h-3.5 text-muted-foreground/60" />
-                      <span>No audio recording available for this call session</span>
+                    <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground py-0.5">
+                      <div className="flex items-center gap-2">
+                        <Volume2 className="w-3.5 h-3.5 text-muted-foreground/60" />
+                        <span>No audio recording URL cached yet</span>
+                      </div>
+                      {canTranscribeDrawer && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() => handleTranscribeCall(inspectingCall, turns.length > 0, transcriptLang)}
+                          disabled={isTranscribingThis}
+                          className="h-6 px-2 gap-1 text-[11px] font-semibold border-[#008792]/40 text-[#008792] hover:bg-[#008792]/10 cursor-pointer"
+                        >
+                          <Captions className="w-3 h-3" />
+                          <span>{isTranscribingThis ? (transcriptLang === 'english' ? 'Translating...' : 'Transcribing...') : (turns.length > 0 ? 'Re-transcribe' : 'Audio to Transcript')}</span>
+                        </Button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -617,7 +831,7 @@ export default function CallsTable({
                       onClick={() => setActiveDrawerTab('transcript')}
                       className={cn(
                         "flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-md transition-all text-xs font-semibold cursor-pointer",
-                        activeDrawerTab === 'transcript'
+                        effectiveDrawerTab === 'transcript'
                           ? "bg-background text-foreground shadow-xs border border-border/60"
                           : "text-muted-foreground hover:text-foreground"
                       )}
@@ -630,7 +844,7 @@ export default function CallsTable({
                       onClick={() => setActiveDrawerTab('logs')}
                       className={cn(
                         "flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-md transition-all text-xs font-semibold cursor-pointer",
-                        activeDrawerTab === 'logs'
+                        effectiveDrawerTab === 'logs'
                           ? "bg-background text-foreground shadow-xs border border-border/60"
                           : "text-muted-foreground hover:text-foreground"
                       )}
@@ -643,53 +857,153 @@ export default function CallsTable({
 
                 {/* Tab Content Body */}
                 <div className="flex-1 overflow-y-auto px-4 py-2 space-y-3">
-                  {activeDrawerTab === 'transcript' ? (
-                    turns.length > 0 ? (
-                      <div className="space-y-3 py-1">
-                        {turns.map((t, idx) => {
-                          const isAgent = t.role === 'agent';
-                          return (
-                            <div
-                              key={idx}
+                  {effectiveDrawerTab === 'transcript' ? (
+                    <>
+                      {(origTurns.length > 0 || enTurns.length > 0 || canTranscribeDrawer) && (
+                        <div className="flex items-center justify-between gap-2 pb-2 border-b border-border/60">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                            Transcript Language
+                          </span>
+                          <div className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchTranscriptLanguage(inspectingCall, 'original')}
+                              disabled={isTranscribingThis}
                               className={cn(
-                                "flex flex-col gap-1",
-                                isAgent ? "items-start" : "items-end"
+                                "px-2.5 py-0.5 text-[11px] font-semibold rounded transition-colors cursor-pointer",
+                                transcriptLang === 'original'
+                                  ? "bg-background text-foreground shadow-2xs"
+                                  : "text-muted-foreground hover:text-foreground"
                               )}
                             >
-                              <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground font-semibold uppercase px-1">
-                                {isAgent ? (
-                                  <>
-                                    <Bot className="w-3 h-3 text-[#008792]" />
-                                    <span>Ananya (Voice AI)</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <User className="w-3 h-3 text-emerald-600" />
-                                    <span>Customer</span>
-                                  </>
-                                )}
-                              </div>
+                              Original
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchTranscriptLanguage(inspectingCall, 'english')}
+                              disabled={isTranscribingThis}
+                              className={cn(
+                                "px-2.5 py-0.5 text-[11px] font-semibold rounded transition-colors cursor-pointer",
+                                transcriptLang === 'english'
+                                  ? "bg-[#008792] text-white shadow-2xs"
+                                  : "text-muted-foreground hover:text-[#008792]"
+                              )}
+                            >
+                              English
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      {isLoadingDetail ? (
+                        <div className="text-center py-14 text-muted-foreground">
+                          <RefreshCw className="w-6 h-6 animate-spin text-[#008792] mx-auto mb-2" />
+                          <p className="text-xs font-medium text-foreground">Loading saved call details...</p>
+                        </div>
+                      ) : isTranscribingThis ? (
+                        <div className="text-center py-16 text-muted-foreground">
+                          <RefreshCw className="w-7 h-7 animate-spin text-[#008792] mx-auto mb-2.5" />
+                          <p className="text-xs font-semibold text-foreground">
+                            {transcriptLang === 'english'
+                              ? 'Generating English transcript with Gemini AI...'
+                              : 'Transcribing call audio with Gemini AI...'}
+                          </p>
+                          <p className="text-[11px] mt-1">Only this call is processed to keep costs low.</p>
+                        </div>
+                      ) : transcribeError ? (
+                        <div className="text-center py-12 px-4 space-y-3">
+                          <p className="text-xs font-semibold text-rose-600">{transcribeError}</p>
+                          {canTranscribeDrawer && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleTranscribeCall(inspectingCall, true, transcriptLang)}
+                              className="gap-1.5 text-xs border-[#008792]/40 text-[#008792] cursor-pointer"
+                            >
+                              <Captions className="w-3.5 h-3.5" />
+                              <span>Retry {transcriptLang === 'english' ? 'English Transcript' : 'Audio to Transcript'}</span>
+                            </Button>
+                          )}
+                        </div>
+                      ) : turns.length > 0 ? (
+                        <div className="space-y-3 py-1">
+                          {turns.map((t, idx) => {
+                            const isAgent = t.role === 'agent';
+                            return (
                               <div
+                                key={idx}
                                 className={cn(
-                                  "max-w-[85%] px-3.5 py-2.5 text-xs leading-relaxed rounded-2xl shadow-xs",
-                                  isAgent
-                                    ? "bg-[#008792]/10 text-foreground border border-[#008792]/20 rounded-tl-xs"
-                                    : "bg-muted text-foreground border border-border rounded-tr-xs"
+                                  "flex flex-col gap-1",
+                                  isAgent ? "items-start" : "items-end"
                                 )}
                               >
-                                {t.text}
+                                <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground font-semibold uppercase px-1">
+                                  {isAgent ? (
+                                    <>
+                                      <Bot className="w-3 h-3 text-[#008792]" />
+                                      <span>Ananya (Voice AI)</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <User className="w-3 h-3 text-emerald-600" />
+                                      <span>Customer</span>
+                                    </>
+                                  )}
+                                </div>
+                                <div
+                                  className={cn(
+                                    "max-w-[85%] px-3.5 py-2.5 text-xs leading-relaxed rounded-2xl shadow-xs",
+                                    isAgent
+                                      ? "bg-[#008792]/10 text-foreground border border-[#008792]/20 rounded-tl-xs"
+                                      : "bg-muted text-foreground border border-border rounded-tr-xs"
+                                  )}
+                                >
+                                  {t.text}
+                                </div>
                               </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="text-center py-12 px-4 text-muted-foreground space-y-3">
+                          <Captions className="w-8 h-8 mx-auto opacity-45 text-[#008792]" />
+                          <div>
+                            <p className="text-xs font-semibold text-foreground">
+                              {canTranscribeDrawer
+                                ? (transcriptEnabled ? 'No live dialog turns captured' : 'Live transcript is OFF (Low-Cost Mode)')
+                                : 'No dialog turns recorded'}
+                            </p>
+                            <p className="text-[11px] mt-1">
+                              {canTranscribeDrawer
+                                ? 'Click below to convert this call audio recording into a transcript.'
+                                : 'This call was either unanswered or has no audio recording.'}
+                            </p>
+                          </div>
+                          {canTranscribeDrawer && (
+                            <div className="flex items-center justify-center gap-2 flex-wrap">
+                              <Button
+                                size="sm"
+                                onClick={() => handleTranscribeCall(inspectingCall, false, 'original')}
+                                disabled={isTranscribingThis}
+                                className="bg-[#008792] hover:bg-[#007680] text-white gap-1.5 text-xs font-semibold cursor-pointer"
+                              >
+                                <Captions className="w-3.5 h-3.5" />
+                                <span>Audio to Transcript</span>
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleTranscribeCall(inspectingCall, false, 'english')}
+                                disabled={isTranscribingThis}
+                                className="border-[#008792]/40 text-[#008792] hover:bg-[#008792]/10 gap-1.5 text-xs font-semibold cursor-pointer"
+                              >
+                                <Captions className="w-3.5 h-3.5" />
+                                <span>English Transcript</span>
+                              </Button>
                             </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="text-center py-16 text-muted-foreground">
-                        <Bot className="w-8 h-8 mx-auto mb-2 opacity-40 text-muted-foreground" />
-                        <p className="text-xs font-semibold text-foreground">No dialog turns recorded</p>
-                        <p className="text-[11px] mt-1">This call was either unanswered or terminated before conversational speech.</p>
-                      </div>
-                    )
+                          )}
+                        </div>
+                      )}
+                    </>
                   ) : (
                     <div className="space-y-3 py-1">
                       {/* Session Diagnostics */}
