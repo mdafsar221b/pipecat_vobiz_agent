@@ -117,25 +117,29 @@ export default function PendingCallsTab({
     return result;
   }, [crmCalls]);
 
-  // Tally counts across lead statuses from telephony_calls
+  // Tally counts across lead statuses from telephony_calls and vobiz_ai_calls
   const dispoCounts = useMemo(() => {
     const counts = {
       total: sourceCalls.length,
       pending: 0,
       attempted: 0,
-      resolved: 0,
+      completed: 0,
+      aiCalled: 0,
     };
     for (const c of sourceCalls) {
-      if (c.status === 'resolved' || c.status === 'called') {
-        counts.resolved++;
+      if (c.status === 'completed' || c.status === 'resolved' || c.status === 'called') {
+        counts.completed++;
       } else if (c.status === 'attempted') {
         counts.attempted++;
       } else {
         counts.pending++;
       }
+      if (c.ai_called || getAiCallInfo(c)) {
+        counts.aiCalled++;
+      }
     }
     return counts;
-  }, [sourceCalls]);
+  }, [sourceCalls, completedMap]);
 
   // Status options for official faceted filter
   const statusOptions = useMemo(
@@ -143,7 +147,8 @@ export default function PendingCallsTab({
       { value: 'all', label: 'All Missed Calls', count: sourceCalls.length },
       { value: 'pending', label: 'Pending', count: dispoCounts.pending },
       { value: 'attempted', label: 'Attempted', count: dispoCounts.attempted },
-      { value: 'resolved', label: 'Resolved', count: dispoCounts.resolved },
+      { value: 'completed', label: 'Completed', count: dispoCounts.completed },
+      { value: 'ai_called', label: 'AI Called Back', count: dispoCounts.aiCalled },
     ],
     [sourceCalls.length, dispoCounts]
   );
@@ -157,8 +162,10 @@ export default function PendingCallsTab({
         result = result.filter((c) => (c.status || 'pending') === 'pending');
       } else if (statusFilter === 'attempted') {
         result = result.filter((c) => c.status === 'attempted');
-      } else if (statusFilter === 'resolved' || statusFilter === 'called') {
-        result = result.filter((c) => c.status === 'resolved' || c.status === 'called');
+      } else if (statusFilter === 'completed' || statusFilter === 'resolved' || statusFilter === 'called') {
+        result = result.filter((c) => c.status === 'completed' || c.status === 'resolved' || c.status === 'called');
+      } else if (statusFilter === 'ai_called') {
+        result = result.filter((c) => c.ai_called || Boolean(getAiCallInfo(c)));
       }
     }
 
@@ -604,6 +611,8 @@ export default function PendingCallsTab({
               <TableHead className="w-8 px-2 py-1 text-muted-foreground font-mono text-[10px]">#</TableHead>
               <TableHead className="px-3 py-1.5 whitespace-nowrap text-xs font-semibold">Phone Number</TableHead>
               <TableHead className="px-3 py-1.5 whitespace-nowrap text-xs font-semibold">Name</TableHead>
+              <TableHead className="px-3 py-1.5 whitespace-nowrap text-xs font-semibold">CRM Status</TableHead>
+              <TableHead className="px-3 py-1.5 whitespace-nowrap text-xs font-semibold">AI Callback</TableHead>
               <TableHead className="px-3 py-1.5 whitespace-nowrap text-xs font-semibold">Date</TableHead>
               <TableHead className="px-3 py-1.5 text-right whitespace-nowrap text-xs font-semibold">Action</TableHead>
             </TableRow>
@@ -611,23 +620,23 @@ export default function PendingCallsTab({
           <TableBody>
             {isLoadingCrm ? (
               <TableRow>
-                <TableCell colSpan={6} className="text-center text-muted-foreground py-12">
+                <TableCell colSpan={8} className="text-center text-muted-foreground py-12">
                   <RefreshCw className="w-6 h-6 animate-spin text-[#008792] mx-auto mb-2" />
                   <span className="font-medium text-xs">Querying MongoDB CRM for inbound missed leads...</span>
                 </TableCell>
               </TableRow>
             ) : crmError ? (
               <TableRow>
-                <TableCell colSpan={6} className="text-center text-rose-600 py-8 bg-rose-50/40">
+                <TableCell colSpan={8} className="text-center text-rose-600 py-8 bg-rose-50/40">
                   <span className="font-semibold text-xs">Failed to load calls from CRM: {crmError}</span>
                 </TableCell>
               </TableRow>
             ) : filteredCalls.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={6} className="text-center text-muted-foreground py-12">
+                <TableCell colSpan={8} className="text-center text-muted-foreground py-12">
                   <span className="text-xs font-medium">
                     {crmCalls.length === 0
-                      ? "Click 'Fetch' above to load pending leads from CRM."
+                      ? "Click 'Fetch' above to load missed leads from CRM."
                       : 'No calls match the current search filter.'}
                   </span>
                 </TableCell>
@@ -635,6 +644,10 @@ export default function PendingCallsTab({
             ) : (
               filteredCalls.map((c, idx) => {
                 const isChecked = !deselectedPhones.has(c.phone_number);
+                const aiInfo = getAiCallInfo(c);
+                const crmStatus = c.status || 'pending';
+                const isCompleted = crmStatus === 'completed' || crmStatus === 'resolved' || crmStatus === 'called';
+                const isAttempted = crmStatus === 'attempted';
 
                 return (
                   <TableRow
@@ -657,6 +670,38 @@ export default function PendingCallsTab({
                     </TableCell>
                     <TableCell className="px-3 py-2 font-medium text-foreground whitespace-nowrap text-xs">
                       {c.customer_name || '--'}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 whitespace-nowrap text-xs">
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'text-[11px] font-medium px-2 py-0.5',
+                          isCompleted
+                            ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/30'
+                            : isAttempted
+                              ? 'bg-amber-500/10 text-amber-700 border-amber-500/30'
+                              : 'bg-slate-500/10 text-slate-600 border-slate-500/25'
+                        )}
+                      >
+                        {isCompleted
+                          ? 'Completed'
+                          : isAttempted
+                            ? `Attempted${c.callback_attempts > 0 ? ` (${c.callback_attempts})` : ''}`
+                            : 'Pending'}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="px-3 py-2 whitespace-nowrap text-xs">
+                      {c.ai_called || aiInfo ? (
+                        <Badge
+                          variant="outline"
+                          className="text-[11px] font-medium px-2 py-0.5 bg-[#008792]/10 text-[#008792] border-[#008792]/30"
+                        >
+                          {(aiInfo?.disposition || c.ai_disposition || 'Called')}
+                          {c.ai_attempts > 1 ? ` (${c.ai_attempts}x)` : ''}
+                        </Badge>
+                      ) : (
+                        <span className="text-[11px] text-muted-foreground">Not Called</span>
+                      )}
                     </TableCell>
                     <TableCell className="px-3 py-2 font-mono text-muted-foreground whitespace-nowrap text-xs">
                       {c.date || c.createdAt || '--'}

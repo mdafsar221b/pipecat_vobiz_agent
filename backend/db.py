@@ -694,13 +694,13 @@ def sync_ai_resolution_to_telephony_calls(
         now_utc = datetime.now(timezone.utc)
         status_val = "completed" if is_answered else "attempted"
 
-        # Update matched pending missed call in telephony_calls
+        # Update matched pending or attempted missed call in telephony_calls
         telephony_col.update_many(
             {
                 "customerNumber": ten_digit,
                 "direction": "inbound",
                 "missedType": {"$ne": None},
-                "callbackStatus": {"$in": ["pending", None]},
+                "callbackStatus": {"$in": ["pending", "attempted", None]},
             },
             {
                 "$set": {
@@ -751,7 +751,10 @@ def finalize_call(
             final_reason = reason or resolved.get("reason") or ""
 
             dur_sec = float(duration) if duration is not None else 0.0
-            is_ans = dur_sec > 0 or raw_disp in ("interested", "not_interested", "not_talking", "completed")
+            unanswered_disps = ("no_answer", "busy", "failed", "rejected", "cancelled", "unreachable")
+            is_ans = raw_disp not in unanswered_disps and (
+                dur_sec > 0 or raw_disp in ("interested", "not_interested", "not_talking", "completed")
+            )
             call_st = "answered" if is_ans else ("busy" if raw_disp == "busy" else "missed")
             is_prod = raw_disp in ("interested", "not_interested")
 
@@ -1297,16 +1300,24 @@ def fetch_crm_from_telephony_calls(
     else:
         match_query["callDate"] = {"$gte": start_date, "$lte": end_date}
 
-    if status_filter != "all_records":
-        match_query["callbackStatus"] = "pending"
+    if status_filter == "pending":
+        match_query["callbackStatus"] = {"$in": ["pending", None]}
+    elif status_filter == "attempted":
+        match_query["callbackStatus"] = "attempted"
+    elif status_filter in ("completed", "resolved"):
+        match_query["callbackStatus"] = {"$in": ["completed", "resolved"]}
 
-    # Only project minimal fields needed
+    # Project CRM fields needed for status tracking and deduplication
     projection = {
         "customerNumber": 1,
         "customerNumberRaw": 1,
         "customerName": 1,
         "callTimestamp": 1,
         "callDate": 1,
+        "callbackStatus": 1,
+        "callbackAttempts": 1,
+        "aiDisposition": 1,
+        "isAiResolved": 1,
     }
 
     cursor = tel_col.find(match_query, projection).sort("callTimestamp", -1)
@@ -1331,14 +1342,62 @@ def fetch_crm_from_telephony_calls(
         ts = m.get("callTimestamp")
         date_str = ts.strftime("%Y-%m-%d %I:%M %p") if isinstance(ts, datetime) else str(m.get("callDate") or "")
 
+        raw_cb = str(m.get("callbackStatus") or "pending").lower()
+        if raw_cb in ("completed", "resolved"):
+            norm_status = "completed"
+        elif raw_cb == "attempted":
+            norm_status = "attempted"
+        else:
+            norm_status = "pending"
+
         results.append({
             "id": str(m.get("_id", "")),
             "phone_number": formatted_phone,
+            "ten_digit": ten_digit,
             "customer_name": cust_name or "--",
             "date": date_str,
             "createdAt": ts.isoformat() if isinstance(ts, datetime) else date_str,
-            "status": "pending",
+            "status": norm_status,
+            "callback_attempts": int(m.get("callbackAttempts") or 0),
+            "ai_disposition": m.get("aiDisposition") or None,
+            "ai_called": False,
+            "ai_attempts": 0,
         })
+
+    # Enrich with latest AI callback records from vobiz_ai_calls
+    if seen_phones:
+        ai_col = get_collection()
+        if ai_col is not None:
+            try:
+                ai_pipeline = [
+                    {"$match": {"customerNumber": {"$in": list(seen_phones)}}},
+                    {"$sort": {"start_time": -1, "created_at": -1}},
+                    {
+                        "$group": {
+                            "_id": "$customerNumber",
+                            "ai_attempts": {"$sum": 1},
+                            "disposition": {"$first": "$disposition"},
+                            "rawDisposition": {"$first": "$rawDisposition"},
+                            "callStatus": {"$first": "$callStatus"},
+                            "call_uuid": {"$first": "$call_uuid"},
+                            "created_at": {"$first": "$created_at"},
+                            "duration_seconds": {"$first": "$duration_seconds"},
+                        }
+                    },
+                ]
+                ai_map = {doc["_id"]: doc for doc in ai_col.aggregate(ai_pipeline) if doc.get("_id")}
+                for r in results:
+                    ai_doc = ai_map.get(r["ten_digit"])
+                    if ai_doc:
+                        r["ai_called"] = True
+                        r["ai_attempts"] = int(ai_doc.get("ai_attempts") or 1)
+                        r["ai_disposition"] = ai_doc.get("disposition") or ai_doc.get("rawDisposition") or r["ai_disposition"]
+                        r["ai_call_status"] = ai_doc.get("callStatus")
+                        r["ai_call_uuid"] = ai_doc.get("call_uuid")
+                        r["ai_call_time"] = ai_doc.get("created_at")
+                        r["ai_duration"] = ai_doc.get("duration_seconds") or 0
+            except Exception as exc:
+                logger.warning(f"Failed to enrich CRM missed calls from vobiz_ai_calls: {exc}")
 
     return results
 
