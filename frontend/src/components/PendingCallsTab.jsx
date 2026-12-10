@@ -55,6 +55,7 @@ export default function PendingCallsTab({
   const searchText = externalSearchText !== undefined ? externalSearchText : internalSearchText;
   const setSearchText = externalSetSearchText || setInternalSearchText;
   const [statusFilter, setStatusFilter] = useState('all');
+  const [aiFilter, setAiFilter] = useState('all');
   const [deselectedPhones, setDeselectedPhones] = useState(new Set());
   const [isQueueing, setIsQueueing] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -141,32 +142,61 @@ export default function PendingCallsTab({
     return counts;
   }, [sourceCalls, completedMap]);
 
-  // Status options for official faceted filter
+  // Status options for CRM status faceted filter
   const statusOptions = useMemo(
     () => [
       { value: 'all', label: 'All Missed Calls', count: sourceCalls.length },
       { value: 'pending', label: 'Pending', count: dispoCounts.pending },
       { value: 'attempted', label: 'Attempted', count: dispoCounts.attempted },
       { value: 'completed', label: 'Completed', count: dispoCounts.completed },
-      { value: 'ai_called', label: 'AI Called Back', count: dispoCounts.aiCalled },
     ],
     [sourceCalls.length, dispoCounts]
   );
 
-  // Filter calls by dropdown status and search text
-  const filteredCalls = useMemo(() => {
-    let result = sourceCalls;
+  // Apply CRM status filter before computing AI Callback counts
+  const statusFilteredCalls = useMemo(() => {
+    if (statusFilter === 'all') return sourceCalls;
+    if (statusFilter === 'pending') {
+      return sourceCalls.filter((c) => (c.status || 'pending') === 'pending');
+    }
+    if (statusFilter === 'attempted') {
+      return sourceCalls.filter((c) => c.status === 'attempted');
+    }
+    if (statusFilter === 'completed' || statusFilter === 'resolved' || statusFilter === 'called') {
+      return sourceCalls.filter((c) => c.status === 'completed' || c.status === 'resolved' || c.status === 'called');
+    }
+    if (statusFilter === 'ai_called') {
+      return sourceCalls.filter((c) => c.ai_called || Boolean(getAiCallInfo(c)));
+    }
+    return sourceCalls;
+  }, [sourceCalls, statusFilter, completedMap]);
 
-    if (statusFilter !== 'all') {
-      if (statusFilter === 'pending') {
-        result = result.filter((c) => (c.status || 'pending') === 'pending');
-      } else if (statusFilter === 'attempted') {
-        result = result.filter((c) => c.status === 'attempted');
-      } else if (statusFilter === 'completed' || statusFilter === 'resolved' || statusFilter === 'called') {
-        result = result.filter((c) => c.status === 'completed' || c.status === 'resolved' || c.status === 'called');
-      } else if (statusFilter === 'ai_called') {
-        result = result.filter((c) => c.ai_called || Boolean(getAiCallInfo(c)));
+  // Options for AI Callback faceted filter
+  const aiOptions = useMemo(() => {
+    let called = 0;
+    let notCalled = 0;
+    for (const c of statusFilteredCalls) {
+      if (c.ai_called || getAiCallInfo(c)) {
+        called++;
+      } else {
+        notCalled++;
       }
+    }
+    return [
+      { value: 'all', label: 'All AI Status', count: statusFilteredCalls.length },
+      { value: 'not_called', label: 'Not Called', count: notCalled },
+      { value: 'ai_called', label: 'AI Called Back', count: called },
+    ];
+  }, [statusFilteredCalls, completedMap]);
+
+  // Filter calls by CRM status, AI callback status, and search text
+  const filteredCalls = useMemo(() => {
+    let result = statusFilteredCalls;
+
+    if (aiFilter === 'not_called') {
+      result = result.filter((c) => !(c.ai_called || Boolean(getAiCallInfo(c))));
+    } else if (aiFilter === 'ai_called') {
+      result = result.filter((c) => c.ai_called || Boolean(getAiCallInfo(c)));
     }
 
     const query = searchText.trim().toLowerCase();
@@ -186,7 +216,7 @@ export default function PendingCallsTab({
     }
 
     return result;
-  }, [sourceCalls, statusFilter, searchText, completedMap]);
+  }, [statusFilteredCalls, aiFilter, searchText, completedMap]);
 
   const selectedCalls = useMemo(() => {
     return filteredCalls.filter((c) => !deselectedPhones.has(c.phone_number));
@@ -429,7 +459,7 @@ export default function PendingCallsTab({
               <span>{isLoadingCrm ? 'Fetching...' : 'Fetch'}</span>
             </Button>
 
-            {/* Single Unified Status Dropdown Filter */}
+            {/* CRM Status Dropdown Filter */}
             <StatusFacetedFilter
               title="Status"
               value={statusFilter}
@@ -437,13 +467,22 @@ export default function PendingCallsTab({
               options={statusOptions}
             />
 
+            {/* AI Callback Status Dropdown Filter */}
+            <StatusFacetedFilter
+              title="AI Callback"
+              value={aiFilter}
+              onChange={setAiFilter}
+              options={aiOptions}
+            />
+
             {/* Reset Filters Button */}
-            {(statusFilter !== 'all' || searchText) && (
+            {(statusFilter !== 'all' || aiFilter !== 'all' || searchText) && (
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => {
                   setStatusFilter('all');
+                  setAiFilter('all');
                   setSearchText('');
                 }}
                 className="h-8 px-2 text-xs font-normal"
