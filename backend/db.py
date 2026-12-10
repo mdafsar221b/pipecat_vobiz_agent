@@ -55,11 +55,12 @@ def get_collection() -> Optional[Collection]:
     if _collection is not None:
         return _collection
     try:
-        _client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
+        _client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=15000)
         _db = _client[MONGO_DB_NAME]
         _collection = _db[MONGO_COLLECTION_NAME]
         _collection.create_index([("call_uuid", ASCENDING)], unique=True)
         _collection.create_index([("phone_number", ASCENDING)])
+        _collection.create_index([("customerNumber", ASCENDING), ("start_time", DESCENDING), ("created_at", DESCENDING)])
         _collection.create_index([("batch_id", ASCENDING)])
         _collection.create_index([("created_at", DESCENDING)])
         logger.info(f"MongoDB initialized with database: '{MONGO_DB_NAME}' (collection: '{MONGO_COLLECTION_NAME}')")

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect } from 'react';
 import { format } from 'date-fns';
 import {
   PhoneCall,
@@ -56,6 +56,9 @@ export default function PendingCallsTab({
   const setSearchText = externalSetSearchText || setInternalSearchText;
   const [statusFilter, setStatusFilter] = useState('all');
   const [aiFilter, setAiFilter] = useState('all');
+  const [currentPage, setCurrentPage] = useState(1);
+  const PAGE_SIZE = 100;
+  const deferredSearchText = useDeferredValue(searchText);
   const [deselectedPhones, setDeselectedPhones] = useState(new Set());
   const [isQueueing, setIsQueueing] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -199,7 +202,7 @@ export default function PendingCallsTab({
       result = result.filter((c) => c.ai_called || Boolean(getAiCallInfo(c)));
     }
 
-    const query = searchText.trim().toLowerCase();
+    const query = deferredSearchText.trim().toLowerCase();
     if (query) {
       result = result.filter((c) => {
         const info = getAiCallInfo(c);
@@ -216,7 +219,18 @@ export default function PendingCallsTab({
     }
 
     return result;
-  }, [statusFilteredCalls, aiFilter, searchText, completedMap]);
+  }, [statusFilteredCalls, aiFilter, deferredSearchText, completedMap]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredCalls.length / PAGE_SIZE));
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, aiFilter, deferredSearchText, crmCalls]);
+
+  const paginatedCalls = useMemo(() => {
+    const startIdx = (currentPage - 1) * PAGE_SIZE;
+    return filteredCalls.slice(startIdx, startIdx + PAGE_SIZE);
+  }, [filteredCalls, currentPage]);
 
   const selectedCalls = useMemo(() => {
     return filteredCalls.filter((c) => !deselectedPhones.has(c.phone_number));
@@ -681,7 +695,8 @@ export default function PendingCallsTab({
                 </TableCell>
               </TableRow>
             ) : (
-              filteredCalls.map((c, idx) => {
+              paginatedCalls.map((c, idx) => {
+                const rowNumber = (currentPage - 1) * PAGE_SIZE + idx + 1;
                 const isChecked = !deselectedPhones.has(c.phone_number);
                 const aiInfo = getAiCallInfo(c);
                 const crmStatus = c.status || 'pending';
@@ -702,7 +717,7 @@ export default function PendingCallsTab({
                       />
                     </TableCell>
                     <TableCell className="w-8 px-2 py-2 font-mono text-[11px] text-muted-foreground whitespace-nowrap">
-                      {idx + 1}
+                      {rowNumber}
                     </TableCell>
                     <TableCell className="px-3 py-2 font-mono text-xs font-semibold text-foreground whitespace-nowrap">
                       {c.phone_number}
@@ -765,17 +780,50 @@ export default function PendingCallsTab({
         </Table>
       </div>
 
-      {/* Footer Info */}
-      <div className="flex items-center justify-between text-xs text-muted-foreground px-1">
+      {/* Footer Info & Pagination */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground px-1">
         <span>
-          Showing <strong className="text-foreground">{filteredCalls.length}</strong> of{' '}
-          <strong className="text-foreground">{sourceCalls.length}</strong> unique leads
+          Showing{' '}
+          <strong className="text-foreground">
+            {filteredCalls.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1}
+            –
+            {Math.min(currentPage * PAGE_SIZE, filteredCalls.length)}
+          </strong>{' '}
+          of <strong className="text-foreground">{filteredCalls.length}</strong> filtered (
+          <strong className="text-foreground">{sourceCalls.length}</strong> unique)
           {statusFilter !== 'all' && (
             <span className="text-foreground font-semibold ml-1.5">
               (Status: {statusFilter})
             </span>
           )}
         </span>
+
+        {totalPages > 1 && (
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={currentPage <= 1}
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              className="h-6 px-2 text-xs"
+            >
+              Prev
+            </Button>
+            <span className="text-xs font-mono text-foreground px-1">
+              {currentPage} / {totalPages}
+            </span>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={currentPage >= totalPages}
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              className="h-6 px-2 text-xs"
+            >
+              Next
+            </Button>
+          </div>
+        )}
+
         <div className="flex items-center gap-1.5 text-muted-foreground">
           <Database className="w-3.5 h-3.5" />
           <span>MongoDB CRM: <strong className="font-mono text-foreground">telephony_calls</strong></span>
