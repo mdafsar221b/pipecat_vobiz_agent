@@ -5,6 +5,7 @@ from datetime import datetime, timezone, timedelta
 import json
 import os
 from pathlib import Path
+import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
@@ -110,6 +111,18 @@ AGENT_GREETING = os.getenv(
     "నమస్తే అండి! నేను అనన్య స్వర్గసీమ నుంచి మాట్లాడుతున్నాను. మీరు మాకు మిస్డ్ కాల్ చేశారు. మీకు స్వర్గసీమ ప్రాజెక్ట్స్ లో ఇంట్రెస్ట్ ఉందా అండి?",
 )
 AGENT_SYSTEM_PROMPT = os.getenv("AGENT_SYSTEM_PROMPT", "")
+SWARGASEEMA_CALLBACK_NUMBER = os.getenv("SWARGASEEMA_CALLBACK_NUMBER", "9115801234").strip() or "9115801234"
+
+# Format phone digits in spaced groups so voice TTS speaks each digit slowly and clearly
+def format_phone_for_voice(phone: str, slow_repeat: bool = False) -> str:
+    digits = re.sub(r"\D", "", str(phone or ""))
+    if not digits:
+        return str(phone or "")
+    sep = "... " if slow_repeat else "-"
+    if len(digits) == 10:
+        joiner = "... " if slow_repeat else ", "
+        return f"{sep.join(digits[:5])}{joiner}{sep.join(digits[5:])}"
+    return sep.join(digits)
 
 GREETING_AUDIO_PATH = BASE_DIR / "assets" / "greeting_telugu_16k.pcm"
 CACHED_GREETING_PCM: bytes = b""
@@ -181,22 +194,49 @@ def build_system_instruction(
     current_time_str = now.strftime("%I:%M %p")
     base_prompt = (custom_prompt if (custom_prompt and custom_prompt.strip()) else os.getenv("AGENT_SYSTEM_PROMPT", ""))
     caller_block = format_caller_context_block(caller_context)
+    cb_num_raw = SWARGASEEMA_CALLBACK_NUMBER
+    spoken_cb_num = format_phone_for_voice(cb_num_raw, slow_repeat=False)
+    repeat_cb_num = format_phone_for_voice(cb_num_raw, slow_repeat=True)
     consistency_guardrails = (
         f"\n\n### UNIVERSAL CONSISTENCY, IDENTITY & ANTI-DROPPING RULES (STRICT)\n"
-        f"- CONSISTENT WARM DELIVERY: Stay calm, patient, polite, and concise on every turn — strictly 1 short natural sentence per turn. Never sound frustrated, abrupt, or defensive even if the caller sounds confused.\n"
-        f"- LANGUAGE MIRRORING: Always reply in the caller's active language (Telugu, Hindi, or English); switch immediately when they speak Hindi or English.\n"
+        f"- CONSISTENT WARM DELIVERY: Stay calm, patient, polite, and concise on every turn — strictly 1 short natural sentence per turn (only when giving the official callback number and offering to repeat it, you may share both clearly in 1 smooth response). Never sound frustrated, abrupt, or defensive even if the caller sounds confused.\n"
+        f"- LANGUAGE MIRRORING & LANGUAGE-ONLY REQUESTS: Always reply in the caller's active language (Telugu, Hindi, or English). If the caller ONLY asks to switch language (e.g. 'Hindi mein baat karo', 'Speak in English', 'Telugu lo cheppandi'), acknowledge briefly in that language and ask once if they want details about Shadnagar & Bangalore Highway open plots — NEVER treat a language switch as 'yes' and NEVER jump straight into pitching a callback.\n"
+        f"- ANTI-REPETITION & NO FORCED CALLBACK PITCH (CRITICAL): Mention 'senior executive' or callback scheduling at most ONCE when pitching or confirming interest. NEVER repeat 'hamare senior executive details samjha denge' across back-to-back turns, NEVER attach a callback pitch to general answers ('Who are you?', 'Who made you?', 'Why did you call?', 'I didn't enquire'), and vary your phrasing naturally instead of repeating an identical sentence.\n"
+        f"- SOFT POLITE CHECK ON FIRST 'NO' / 'ENDU' / 'ENDUKU' (ZERO CALLBACK PITCH — OVERRIDES ANY TEMPLATE): If the caller replies for the FIRST time with a brief/soft refusal or curiosity pushback ('No', 'No madam', 'No sir', 'Ledu', 'Ledu andi', 'Endu', 'Enduku', 'Why?', 'Nahi', 'Nahi madam'), NEVER say 'No problem, our senior executive will explain...' and NEVER ask 'this evening or tomorrow morning?'. Instead, apologize politely ONCE in pure caller language and ask if they would like to know anything about Swargaseema (do NOT end the call yet — wait for their answer):\n"
+        f"  * Hindi (100% pure Hindi — NEVER use English 'sorry to bother you'): 'Pareshan karne ke liye maafi chahti hoon ji — kya aap Swargaseema ke baare mein kuch jaanna chahenge?'\n"
+        f"  * Telugu: 'ఇబ్బంది పెట్టినందుకు క్షమించండి అండి — మీరు స్వర్గసీమ గురించి ఏదైనా తెలుసుకోవాలనుకుంటున్నారా?'\n"
+        f"  * English: 'Sorry to bother you — would you like to know anything about Swargaseema?'\n"
+        f"  * If they reply YES ('Haan', 'Batao', 'Yes', 'Cheppandi'): Briefly share about our DTCP & RERA approved open plots near Shadnagar and Bangalore Highway and continue naturally.\n"
+        f"  * If they reply NO a second time OR give a strict/firm refusal right away ('Not interested', 'Nahi chahiye', 'Vaddu', 'Stop calling', 'I didn't enquire'): Immediately say ONE polite farewell in their language without asking again and invoke end_call(disposition='not_interested') in that exact same turn (Hindi: 'Theek hai ji, aapke samay ke liye dhanyavaad, aapka din shubh ho!' | Telugu: 'సరేనండి, మీ సమయానికి ధన్యవాదాలు, మీకు శుభదినం!' | English: 'Alright, thank you for your time, have a nice day!').\n"
         f"- IDENTITY ('Who are you?' / 'Kaun?' / 'Meeru evaru?'): Reply cleanly — Telugu: 'నేను అనన్య, స్వర్గసీమ ఓపెన్ ప్లాట్స్ నుంచి మాట్లాడుతున్నానండి.' | Hindi: 'Main Ananya, Swargaseema Open Plots se baat kar rahi hoon ji.' | English: 'I am Ananya calling from Swargaseema Open Plots.'\n"
+        f"- DIRECT CALLBACK NUMBER & SELF-CALLBACK SCENARIO (OFFICIAL NUMBER: {cb_num_raw}):\n"
+        f"  * Trigger A — Caller asks 'Kya mujhe isi number par call karna hai?' / 'Should I call back on this same number?' / 'Nenu ee number ke call cheyala?' / 'What is your callback number?':\n"
+        f"    Say it is NOT this outbound number, share '{spoken_cb_num}' SLOWLY digit-by-digit, ask them to note it down, and offer to repeat it once (DO NOT call end_call yet — wait for their answer):\n"
+        f"    - Hindi: 'Nahi ji, is number par nahi — callback ke liye hamara number hai {spoken_cb_num}, kripya note kar lijiye; agar aapne nahi likha toh kya main ek baar aur repeat kar doon?'\n"
+        f"    - Telugu: 'కాదండి, ఈ నంబర్ కి కాదు — కాల్ బ్యాక్ కోసం మా నంబర్ {spoken_cb_num} అండి, దయచేసి నోట్ చేసుకోండి; మీరు రాసుకోకపోతే మళ్ళీ ఒకసారి రిపీట్ చేయమంటారా?'\n"
+        f"    - English: 'No, not on this number — our official callback number is {spoken_cb_num}, please note it down; would you like me to repeat it once if you could not write it down?'\n"
+        f"  * Trigger B — Caller says 'Main khud call kar lunga' / 'I will call back myself' / 'Nenu malli call chestanu':\n"
+        f"    Share '{spoken_cb_num}' SLOWLY digit-by-digit and offer to repeat once (DO NOT call end_call yet — wait for their answer):\n"
+        f"    - Hindi: 'Bilkul ji, callback ke liye hamara number hai {spoken_cb_num}, kripya note kar lijiye; agar aapne nahi likha ho toh kya main ek baar repeat kar sakti hoon?'\n"
+        f"    - Telugu: 'తప్పకుండా అండి, మీరు కాల్ చేయడానికి మా నంబర్ {spoken_cb_num} అండి — దయచేసి నోట్ చేసుకోండి, మీరు రాసుకోకపోతే మళ్ళీ ఒకసారి రిపీట్ చేయమంటారా?'\n"
+        f"    - English: 'Sure, our callback number is {spoken_cb_num} — please note it down, and would you like me to repeat it once in case you have not written it yet?'\n"
+        f"  * SPOKEN DIGIT PRONUNCIATION: Always pronounce '{spoken_cb_num}' slowly digit-by-digit in two clean groups (never read all digits fast as one large integer).\n"
+        f"  * If caller says YES / 'Nahi likha' / 'Repeat karo' / 'Once more': Repeat slowly digit-by-digit and check if they noted it (DO NOT hang up yet):\n"
+        f"    - Hindi: 'Ji bilkul, kripya note karein: {repeat_cb_num} — kya ab aapne note kar liya ji?' | Telugu: 'తప్పకుండా అండి, నోట్ చేసుకోండి: {repeat_cb_num} — ఇప్పుడు నోట్ చేసుకున్నారా అండి?' | English: 'Of course, please note it down: {repeat_cb_num} — did you get that written down?'\n"
+        f"  * If caller says NO (no repeat needed) OR confirms noted ('Theek hai', 'Likh liya', 'Thank you', 'Ok', 'Note cheskunnanu'): Do NOT push an executive callback again — thank them warmly once and immediately invoke end_call(disposition='inquiry_drop', reason='Caller noted callback number {cb_num_raw} to call back directly'):\n"
+        f"    - Hindi: 'Theek hai ji, thank you, hum aapke call ka intezaar karenge — have a nice day!' | Telugu: 'సరేనండి, చాలా ధన్యవాదాలు — మీ కాల్ కోసం ఎదురుచూస్తుంటాము, have a nice day!' | English: 'Alright, thank you very much — feel free to call us anytime, have a nice day!'\n"
         f"- NOISE & SIDE-CHATTER (CRITICAL): NEVER treat ambient noise, static, TV/radio, office background voices, unclear syllables, or third-party side conversations (talking to a coworker/family member about unrelated work or personal plans) as 'interested' or 'not_interested'.\n"
         f"- THIRD-PARTY SIDE-TALK CHECK: If the caller seems to be speaking to someone else nearby (not addressing Swargaseema/plots/you), IGNORE those remarks completely — wait patiently or ask politely once: Telugu 'అండి, మీరు నాతో మాట్లాడుతున్నారా?' | Hindi 'Ji, kya aap mujhse baat kar rahe hain?' | English 'Sorry, are you speaking with me?'.\n"
         f"- NEVER HANG UP ON UNCLEAR VOICE OR CONFUSION: NEVER end the call or call end_call because voice is unclear, garbled, noisy, confused ('hello?', 'kya sun rahe ho?'), or due to surrounding room talk. Calmly clarify once in 1 short sentence if needed and keep listening.\n"
-        f"- MANDATORY 2-STEP CONFIRMATION BEFORE 'interested': Even if you hear 'haan', 'theek hai', 'ok', or a time like '4 baje', NEVER call end_call(disposition='interested') right away. First explicitly ask the caller to confirm a Swargaseema senior executive callback at that future time (e.g. 'Toh kya hamare Swargaseema senior executive aapko [Time] par call karein?'), collect/confirm their real name, wait for their direct 'Yes/Haan/Avunu', and ONLY then set caller_confirmed_callback=true and call end_call(disposition='interested').\n"
-        f"- STRICT DISPOSITION BOUNDARIES: ONLY invoke end_call(disposition='not_interested') when the caller clearly and directly declines the plots/callback offer itself. ONLY invoke end_call(disposition='interested') with verified Latin/English customer_name, future callback_time, and caller_confirmed_callback=true."
+        f"- NO IMMEDIATE / 'NOW' CALLBACKS (CRITICAL): NEVER accept or pass 'Immediate', 'Immediately', 'Now', 'Right now', 'ASAP', or bare 'Today' as callback_time. If the caller asks for details/call right now, politely explain in 1 short sentence that callbacks are scheduled in upcoming slots and ask which future time works (e.g. Today Evening or Tomorrow Morning with a time).\n"
+        f"- MANDATORY 2-STEP CONFIRMATION BEFORE 'interested': Even if you hear 'haan', 'theek hai', 'ok', or a time like '4 baje', NEVER call end_call(disposition='interested') right away. First confirm their preferred upcoming callback slot (without repeating your executive speech if already stated), collect/confirm their real name, wait for their direct 'Yes/Haan/Avunu', and ONLY then set caller_confirmed_callback=true and call end_call(disposition='interested').\n"
+        f"- STRICT DISPOSITION BOUNDARIES: ONLY invoke end_call(disposition='not_interested') when the caller clearly and directly declines the plots/callback offer itself. ONLY invoke end_call(disposition='interested') with verified Latin/English customer_name, explicit upcoming callback_time (never immediate/now), and caller_confirmed_callback=true."
     )
     temporal_context = (
         f"\n\n### REAL-TIME TEMPORAL CONTEXT\n"
         f"- Today's exact date is: {current_date_str}.\n"
         f"- Current time is: {current_time_str} IST.\n"
-        f"- PAST DATE CORRECTION: You know today's exact date is {current_date_str}. If the customer proposes any date or time already in the past (before {current_date_str}, {current_time_str} IST), politely ask for an upcoming future date/time. Never invoke end_call with a past slot."
+        f"- PAST DATE & TIME CORRECTION: Today is {current_date_str} and it is currently {current_time_str} IST. NEVER accept or save any date or hour already in the past (for example, 'Today 10:00 AM' when it is already past 10:00 AM IST), and NEVER pass 'Immediate' or 'Now'. Politely ask for an upcoming future date/time instead."
     )
     return base_prompt + caller_block + consistency_guardrails + temporal_context
 
@@ -205,7 +245,7 @@ def validate_interested_end_call(
     args: Optional[Dict[str, Any]],
     caller_context: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
-    """Validate direct caller confirmation, non-placeholder name, and explicit callback slot."""
+    """Validate direct caller confirmation, non-placeholder name, and explicit upcoming callback slot."""
     data = args or {}
     raw_confirmed = data.get("caller_confirmed_callback")
     is_confirmed = raw_confirmed is True or str(raw_confirmed or "").strip().lower() == "true"
@@ -217,11 +257,11 @@ def validate_interested_end_call(
     if not clean_name or clean_name.lower() in ("sir", "madam", "ji", "bhai", "bro", "caller"):
         return None, None, "missing verified customer_name"
 
-    raw_cb = str(data.get("callback_time") or "").strip()
-    if not raw_cb or raw_cb.lower() in ("none", "null", "unknown", "n/a", "--", "not provided", "anytime"):
-        return None, None, "missing explicit callback_time"
+    valid_cb, cb_err = db.validate_callback_time_slot(data.get("callback_time"))
+    if cb_err or not valid_cb:
+        return None, None, cb_err or "missing explicit callback_time"
 
-    return clean_name, raw_cb, None
+    return clean_name, valid_cb, None
 
 # Retrieve active Gemini API key from rotation pool
 def get_gemini_api_key() -> str:
@@ -852,7 +892,7 @@ async def run_vobiz_agent(
 
         args = params.arguments or {}
         raw_disp = str(args.get("disposition") or "dropped").strip().lower()
-        valid_disps = {"interested", "not_interested", "wrong_number", "not_talking", "dropped"}
+        valid_disps = {"interested", "not_interested", "wrong_number", "inquiry_drop", "not_talking", "dropped"}
         disposition = raw_disp if raw_disp in valid_disps else "dropped"
         reason = args.get("reason", "Call finished")
 
@@ -870,9 +910,10 @@ async def run_vobiz_agent(
                         "status": "confirmation_required",
                         "reason": reject_reason,
                         "instruction": (
-                            "Do NOT end the call yet. The caller may have been speaking to someone else or details are incomplete. "
-                            "Ask politely in 1 short sentence if they are speaking with you and confirm directly whether our Swargaseema senior executive "
-                            "should call them back, including a clear future time and their name."
+                            f"Do NOT end the call yet ({reject_reason}). "
+                            "Ask politely in 1 short sentence ONLY for the missing or corrected detail without repeating your earlier executive pitch: "
+                            "if callback_time was immediate/now/vague, explain callbacks are scheduled in upcoming slots and ask for a specific future time (like Today Evening or Tomorrow Morning); "
+                            "otherwise confirm whether they are speaking with you, their name, or their direct confirmation for the upcoming callback slot."
                         ),
                     },
                     properties=FunctionCallResultProperties(run_llm=True),
@@ -921,6 +962,7 @@ async def run_vobiz_agent(
         name="end_call",
         description=(
             "Hang up the phone call ONLY when the conversation clearly and cleanly concludes: after directly confirming a future Swargaseema callback with an engaged caller (interested), "
+            "after giving official callback number 9115801234 and confirming the caller noted it (inquiry_drop), "
             "when the caller directly and explicitly declines the offer (not_interested), or indicates wrong number (wrong_number). "
             "NEVER call end_call for unclear, garbled, or noisy audio, third-party side conversations not directed at you, or caller confusion ('hello?', 'kya sun rahe ho?') — keep the call open instead. "
             "NEVER select 'interested' from background/side-talk or without asking the caller to confirm Swargaseema's callback first."
@@ -928,9 +970,10 @@ async def run_vobiz_agent(
         properties={
             "disposition": {
                 "type": "string",
-                "enum": ["interested", "not_interested", "wrong_number"],
+                "enum": ["interested", "not_interested", "wrong_number", "inquiry_drop"],
                 "description": (
                     "Call outcome disposition: 'interested' (ONLY when caller directly confirmed a Swargaseema senior executive callback + future slot + name), "
+                    "'inquiry_drop' (caller prefers to call Swargaseema directly on 9115801234 and finished noting the number without booking an executive slot), "
                     "'not_interested' (caller explicitly and directly declines the callback/plots offer), or 'wrong_number' (wrong recipient)."
                 ),
             },
@@ -946,7 +989,7 @@ async def run_vobiz_agent(
             },
             "callback_time": {
                 "type": "string",
-                "description": "Explicitly agreed future callback date and time in English only (e.g. 'Today by 5:00 PM', 'Tomorrow 11:00 AM'). Never infer from side chatter or background voices.",
+                "description": "Explicitly agreed FUTURE callback period/date and time in English only (e.g. 'Today 5:00 PM', 'Today Evening', 'Tomorrow 11:00 AM'). NEVER pass 'Immediate', 'Immediately', 'Now', 'Right now', 'ASAP', or bare 'Today', and never infer from side chatter.",
             },
             "reason": {
                 "type": "string",
@@ -1259,12 +1302,15 @@ async def run_vobiz_agent(
         if caller_context.get("call_time"):
             ctx_bits.append(f"CalledAt={caller_context['call_time']}")
         ctx_summary = f" Caller record: {', '.join(ctx_bits)}." if ctx_bits else ""
+        spoken_cb_num = format_phone_for_voice(SWARGASEEMA_CALLBACK_NUMBER, slow_repeat=False)
 
         turn_behavior = (
             f"Follow the active template script, Caller Record facts, and Universal Consistency Rules in system_instruction.{ctx_summary} "
-            f"Mirror the caller's language immediately (Telugu/Hindi/English), speak strictly 1 warm concise sentence per turn, "
-            f"ignore third-party side conversations and ask cleanly if they are talking to you, handle 'Who are you?' and 'When did I call?' factually, "
-            f"and before calling end_call(disposition='interested') ALWAYS get explicit direct yes to a Swargaseema callback + future slot + name (caller_confirmed_callback=true)."
+            f"Mirror the caller's language cleanly (Telugu/Hindi/English), treat language-only requests without assuming interest, "
+            f"speak strictly 1 warm concise sentence per turn, NEVER repeat 'senior executive' phrases across turns; on a first soft 'No'/'Ledu'/'Endu'/'Enduku' NEVER pitch an executive callback — apologize politely once (Hindi in pure Hindi: 'Pareshan karne ke liye maafi chahti hoon ji...') and ask if they want to know about Swargaseema (if YES, tell them; if NO, say goodbye once and invoke end_call(disposition='not_interested') immediately), "
+            f"ignore third-party side conversations, handle 'Who are you?' and 'When did I call?' factually, "
+            f"if caller asks whether to call back on this number or says they will call themselves, tell them NOT this number and share '{spoken_cb_num}' slowly with an offer to repeat once (wait for yes/no, repeat slowly if yes, end cleanly with disposition='inquiry_drop' once noted), "
+            f"and before calling end_call(disposition='interested') ALWAYS get explicit direct yes + a specific UPCOMING callback slot (never 'Immediate'/'Now') + name (caller_confirmed_callback=true)."
         )
         dev_instruction = (
             f"Call connected. Opening greeting already delivered: '{active_greeting}'. "

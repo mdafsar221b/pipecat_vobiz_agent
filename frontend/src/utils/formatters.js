@@ -93,6 +93,7 @@ export function getDispositionConfig(disposition) {
         dot: 'bg-red-500',
       };
     case 'inquiry_drop':
+    case 'inquiry drop':
       return {
         label: 'Inquiry Drop',
         bg: 'bg-blue-50',
