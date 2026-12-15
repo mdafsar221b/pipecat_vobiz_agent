@@ -140,7 +140,7 @@ export default function CompletedLogsTab({
 
   const notAnsweringCount = useMemo(() => {
     const d = dispositionCounts;
-    return (d.no_answer || 0) + (d.busy || 0) + (d.not_talking || 0) + (d.dropped || 0);
+    return (d.no_answer || 0) + (d.busy || 0) + (d.not_talking || 0) + (d.unclear_noise || 0) + (d.dropped || 0);
   }, [dispositionCounts]);
 
   const dispositionOptions = useMemo(
@@ -152,6 +152,7 @@ export default function CompletedLogsTab({
       { value: 'no_answer', label: 'No Answer', count: (dispositionCounts.no_answer || 0) + (dispositionCounts.busy || 0) },
       { value: 'wrong_number', label: 'Wrong Number', count: dispositionCounts.wrong_number || 0 },
       { value: 'not_talking', label: 'Not Talking', count: dispositionCounts.not_talking || 0 },
+      { value: 'unclear_noise', label: 'Unclear / Noise', count: dispositionCounts.unclear_noise || 0 },
       { value: 'dropped', label: 'Dropped', count: dispositionCounts.dropped || 0 },
     ],
     [globalStats.total, pagination.total, completedCalls.length, dispositionCounts, notAnsweringCount]
@@ -196,14 +197,15 @@ export default function CompletedLogsTab({
     // 3. Disposition Filter
     if (dispositionFilter !== 'all') {
       result = result.filter((entry) => {
-        const disp = (entry.disposition || 'completed').toLowerCase();
+        const disp = (entry.rawDisposition || entry.disposition || 'completed').toLowerCase().replace(/\s+/g, '_');
         if (dispositionFilter === 'not_answering_busy') {
-          return ['no_answer', 'busy', 'not_talking', 'dropped'].includes(disp);
+          return ['no_answer', 'busy', 'not_talking', 'unclear_noise', 'dropped'].includes(disp);
         }
         if (dispositionFilter === 'interested') return disp === 'interested';
         if (dispositionFilter === 'not_interested') return disp === 'not_interested' || disp === 'declined';
         if (dispositionFilter === 'wrong_number') return disp === 'wrong_number';
         if (dispositionFilter === 'not_talking') return disp === 'not_talking';
+        if (dispositionFilter === 'unclear_noise') return disp === 'unclear_noise';
         if (dispositionFilter === 'no_answer') return disp === 'no_answer' || disp === 'busy';
         if (dispositionFilter === 'dropped') return disp === 'dropped';
         return disp === dispositionFilter;
@@ -349,6 +351,9 @@ export default function CompletedLogsTab({
             phone_number: num,
             customer_name: name,
             source: `Call Logs Retry (${disp})`,
+            call_time: c.started || c.callTimestamp || c.created_at || '',
+            crm_disposition: disp,
+            notes: c.reason || c.dispositionNotes || '',
             metadata: {
               original_uuid: c.call_uuid,
               prev_disposition: disp,

@@ -50,7 +50,7 @@ class VobizFrameSerializer(BaseVobizFrameSerializer):
         if isinstance(frame, InterruptionFrame):
             if self.is_greeting_playing:
                 return None
-            if self.agent_speaking_started_at > 0 and (time.time() - self.agent_speaking_started_at < 1.0):
+            if self.agent_speaking_started_at > 0 and (time.time() - self.agent_speaking_started_at < 1.5):
                 return None
             self.agent_speaking_started_at = 0.0
             return await super().serialize(frame)

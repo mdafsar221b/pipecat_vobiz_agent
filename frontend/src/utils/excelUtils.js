@@ -205,6 +205,7 @@ export function normalizeLeadRows(rows = [], mapping = {}) {
       status: ['pending', 'attempted', 'resolved', 'called'].includes(status) ? status : 'pending',
       crm_disposition: notes,
       notes,
+      has_explicit_date: Boolean(date),
       call_time: date || new Date().toISOString(),
       rawRow: row,
     };

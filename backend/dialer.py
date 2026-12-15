@@ -71,6 +71,22 @@ class OutboundDialer:
             return []
 
     # Queue a list of leads for outbound calling
+    def _build_queue_entry(self, lead: Dict[str, Any], batch_id: str) -> Dict[str, Any]:
+        """Build a normalized dialer queue entry preserving CRM/Excel lead context."""
+        lead_ctx = db.extract_lead_context(lead)
+        clean_name = lead_ctx.get("customer_name") or lead.get("customer_name") or lead.get("customerName", "")
+        return {
+            "id": lead.get("id") or str(time.time()),
+            "phone_number": lead.get("phone_number") or lead.get("customerNumber"),
+            "customer_name": clean_name,
+            "source": lead_ctx.get("source") or lead.get("source") or lead.get("marketing_source", ""),
+            "lead_context": lead_ctx,
+            "batch_id": batch_id,
+            "status": "pending",
+            "queued_at": time.time(),
+        }
+
+    # Queue new leads or append to running batch
     def queue_leads(
         self,
         leads: List[Dict[str, Any]],
@@ -85,15 +101,7 @@ class OutboundDialer:
             batch_id = self.current_batch_id
             added_count = 0
             for lead in leads:
-                entry = {
-                    "id": lead.get("id") or str(time.time()),
-                    "phone_number": lead.get("phone_number") or lead.get("customerNumber"),
-                    "customer_name": lead.get("customer_name") or lead.get("customerName", ""),
-                    "source": lead.get("source") or lead.get("marketing_source", ""),
-                    "batch_id": batch_id,
-                    "status": "pending",
-                    "queued_at": time.time(),
-                }
+                entry = self._build_queue_entry(lead, batch_id)
                 if entry["phone_number"]:
                     self.queue.append(entry)
                     added_count += 1
@@ -111,15 +119,7 @@ class OutboundDialer:
         tpl = db.get_template(effective_template_id)
 
         for lead in leads:
-            entry = {
-                "id": lead.get("id") or str(time.time()),
-                "phone_number": lead.get("phone_number") or lead.get("customerNumber"),
-                "customer_name": lead.get("customer_name") or lead.get("customerName", ""),
-                "source": lead.get("source") or lead.get("marketing_source", ""),
-                "batch_id": batch_id,
-                "status": "pending",
-                "queued_at": time.time(),
-            }
+            entry = self._build_queue_entry(lead, batch_id)
             if entry["phone_number"]:
                 self.queue.append(entry)
 
@@ -185,15 +185,7 @@ class OutboundDialer:
         self.selected_template_id = effective_template_id
 
         for lead in pending_leads:
-            entry = {
-                "id": lead.get("id") or str(time.time()),
-                "phone_number": lead.get("phone_number") or lead.get("customerNumber"),
-                "customer_name": lead.get("customer_name") or lead.get("customerName", ""),
-                "source": lead.get("source") or lead.get("marketing_source", ""),
-                "batch_id": batch_id,
-                "status": "pending",
-                "queued_at": time.time(),
-            }
+            entry = self._build_queue_entry(lead, batch_id)
             if entry["phone_number"]:
                 self.queue.append(entry)
 
@@ -243,6 +235,9 @@ class OutboundDialer:
                         "phone_number": num,
                         "customer_name": c.get("customer_name") or "",
                         "source": f"Re-run of {batch_id}",
+                        "call_time": c.get("started") or c.get("callTimestamp") or c.get("created_at") or "",
+                        "crm_disposition": disp or "",
+                        "notes": c.get("reason") or c.get("dispositionNotes") or "",
                     })
 
         if not leads_to_queue:
@@ -337,6 +332,7 @@ class OutboundDialer:
         status: str = "dialing",
         batch_id: Optional[str] = None,
         template_id: Optional[str] = None,
+        lead_context: Optional[Dict[str, Any]] = None,
     ):
         self.active_call = {
             "call_uuid": call_uuid,
@@ -344,6 +340,7 @@ class OutboundDialer:
             "customer_name": customer_name,
             "batch_id": batch_id or self.current_batch_id,
             "template_id": template_id or self.selected_template_id,
+            "lead_context": lead_context or {},
             "status": status,
             "started_at": time.time(),
         }
@@ -418,6 +415,7 @@ class OutboundDialer:
             batch_id = pending_item.get("batch_id") or self.current_batch_id
             lead_id = pending_item.get("id", "")
             lead_name = pending_item.get("customer_name", "")
+            lead_ctx = pending_item.get("lead_context") or {}
             logger.info(f"Dialer initiating call to {target_phone} (batch: {batch_id})")
 
             call_answer_url = f"{public_url}/answer?batch_id={batch_id}&lead_id={lead_id}&to={target_phone}&template_id={self.selected_template_id}&operator={self.operator}"
@@ -438,6 +436,7 @@ class OutboundDialer:
                     status="dialing",
                     batch_id=batch_id,
                     template_id=self.selected_template_id,
+                    lead_context=lead_ctx,
                 )
                 tracer = diagnostics.get_tracer(call_uuid, phone_number=target_phone, batch_id=batch_id)
                 tracer.record_event("call_initiated", {
@@ -455,7 +454,7 @@ class OutboundDialer:
                     call_uuid=call_uuid,
                     phone_number=target_phone,
                     batch_id=batch_id,
-                    metadata={"customer_name": lead_name, "lead_id": lead_id, "status": "dialing", "operator": self.operator, "created_by": self.operator},
+                    metadata={"customer_name": lead_name, "lead_context": lead_ctx, "lead_id": lead_id, "status": "dialing", "operator": self.operator, "created_by": self.operator},
                 )
             except Exception as exc:
                 logger.error(f"Dialer failed to dial {target_phone}: {exc}")

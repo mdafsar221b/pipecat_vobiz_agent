@@ -327,6 +327,7 @@ async def websocket_endpoint(websocket: WebSocket):
     to_number = query_params.get("to", "")
     op = query_params.get("operator")
     d = resolve_dialer(operator=op, call_uuid=call_uuid)
+    active_call_snapshot = dict(d.active_call) if (d.active_call and (not call_uuid or d.active_call.get("call_uuid") == call_uuid)) else None
     batch_id = query_params.get("batch_id") or (d.active_call.get("batch_id") if d.active_call else None) or d.current_batch_id
     template_id = query_params.get("template_id") or (d.active_call.get("template_id") if d.active_call else None) or d.selected_template_id
     d.set_call_status(call_uuid, "in_call")
@@ -339,6 +340,7 @@ async def websocket_endpoint(websocket: WebSocket):
             phone_number=to_number,
             batch_id=batch_id,
             template_id=template_id,
+            lead_context=active_call_snapshot,
         )
         tracer.record_ws_close(1000, "Normal Closure")
     except WebSocketDisconnect as ws_disc:
@@ -387,17 +389,20 @@ async def trigger_dial(request: Request):
                 from_number=from_number,
             )
             call_uuid = result.get("request_uuid") or result.get("call_uuid") or ""
+            manual_name = payload.get("customer_name") or payload.get("contact_name", "")
+            manual_ctx = db.extract_lead_context({**payload, "customer_name": manual_name})
             d.set_active_call(
                 call_uuid=call_uuid,
                 phone_number=to_number,
-                customer_name=payload.get("customer_name", ""),
+                customer_name=manual_ctx.get("customer_name") or manual_name,
                 status="dialing",
                 template_id=template_id,
+                lead_context=manual_ctx,
             )
             db.record_call_start(
                 call_uuid=call_uuid,
                 phone_number=to_number,
-                metadata={"customer_name": payload.get("customer_name", ""), "status": "dialing", "operator": d.operator, "created_by": d.operator},
+                metadata={"customer_name": manual_ctx.get("customer_name") or manual_name, "lead_context": manual_ctx, "status": "dialing", "operator": d.operator, "created_by": d.operator},
             )
             return {"ok": True, "status": "call_initiated", "call_uuid": call_uuid, "vobiz_response": result}
         except Exception as exc:

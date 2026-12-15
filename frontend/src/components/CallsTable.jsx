@@ -1141,6 +1141,7 @@ export default function CallsTable({
                   <option value="callback">Callback Requested (Needs follow-up)</option>
                   <option value="wrong_number">Wrong Number / Invalid Lead</option>
                   <option value="not_talking">Not Talking / Silent Call</option>
+                  <option value="unclear_noise">Unclear / Background Noise</option>
                   <option value="no_answer">No Answer / Did Not Pick Up</option>
                   <option value="busy">Busy Line</option>
                   <option value="dropped">Call Dropped Early</option>

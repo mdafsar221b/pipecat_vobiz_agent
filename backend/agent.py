@@ -1,11 +1,12 @@
 import asyncio
 import base64
+from collections import deque
 from datetime import datetime, timezone, timedelta
 import json
 import os
 from pathlib import Path
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from dotenv import load_dotenv
 from google.genai import Client, types
 from loguru import logger
@@ -40,10 +41,13 @@ if "sentencex" not in sys.modules:
         fake_sentencex.segment = lambda lang, text: [s.strip() for s in re.split(r'(?<=[.!?\n])\s+', text) if s.strip()]
         sys.modules["sentencex"] = fake_sentencex
 
+import numpy as np
+
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import EndFrame, LLMContextFrame, LLMRunFrame
+from pipecat.frames.frames import EndFrame, Frame, InputAudioRawFrame, LLMContextFrame, LLMRunFrame
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.workers.runner import WorkerRunner
 from pipecat.pipeline.task import PipelineParams, PipelineTask
@@ -99,6 +103,8 @@ logger.info(f"Loaded {len(GEMINI_API_KEYS)} Gemini API key(s) into rotation pool
 
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-live-preview")
 GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Aoede")
+GEMINI_TEMPERATURE = float(os.getenv("GEMINI_TEMPERATURE", "0.3"))
+GEMINI_TOP_P = float(os.getenv("GEMINI_TOP_P", "0.85"))
 AGENT_GREETING = os.getenv(
     "AGENT_GREETING",
     "నమస్తే అండి! నేను అనన్య స్వర్గసీమ నుంచి మాట్లాడుతున్నాను. మీరు మాకు మిస్డ్ కాల్ చేశారు. మీకు స్వర్గసీమ ప్రాజెక్ట్స్ లో ఇంట్రెస్ట్ ఉందా అండి?",
@@ -125,20 +131,97 @@ def detect_spoken_language(text: str, default_lang: str = "telugu") -> str:
         return "english"
     return default_lang
 
-# Build system instruction with dynamic real-time date context
-def build_system_instruction(custom_prompt: Optional[str] = None) -> str:
+# Format normalized CRM/Excel lead details into a concise prompt block
+def format_caller_context_block(caller_context: Optional[Dict[str, Any]] = None) -> str:
+    ctx = caller_context or {}
+    lines: List[str] = ["\n\n### CALLER RECORD / TABLE DETAILS (FACTUAL REFERENCE ONLY)"]
+    cust_name = str(ctx.get("customer_name") or "").strip()
+    call_time = str(ctx.get("call_time") or "").strip()
+    source = str(ctx.get("source") or "").strip()
+    status = str(ctx.get("status") or "").strip()
+    crm_disp = str(ctx.get("crm_disposition") or "").strip()
+    notes = str(ctx.get("notes") or "").strip()
+    attempts = ctx.get("callback_attempts")
+    extra = ctx.get("extra_details") if isinstance(ctx.get("extra_details"), dict) else {}
+
+    lines.append(f"- Customer Name: {cust_name if cust_name else 'Not recorded (ask politely before booking)'}")
+    lines.append(
+        f"- Previous Call / Inquiry Time: {call_time if call_time else 'Not recorded (NEVER invent or guess a time)'}"
+    )
+    if source:
+        lines.append(f"- Lead Source / Table Origin: {source}")
+    if status:
+        lines.append(f"- Previous Status: {status}")
+    if crm_disp:
+        lines.append(f"- Previous Disposition / Reason: {crm_disp}")
+    if notes:
+        lines.append(f"- Previous Notes: {notes}")
+    if attempts:
+        lines.append(f"- Prior Callback Attempts: {attempts}")
+    if extra:
+        extra_pairs = "; ".join(f"{k}: {v}" for k, v in extra.items())
+        lines.append(f"- Additional Table Fields: {extra_pairs}")
+
+    lines.extend([
+        "- FACTUAL USAGE RULES:",
+        "  * If the caller asks 'When did I call?' / 'Maine kab call kiya?' / 'Nenu eppudu call chesanu?', answer in 1 short polite sentence using the exact Previous Call / Inquiry Time above (or say our records show a recent inquiry/missed call without an exact timestamp if Not recorded).",
+        "  * If a valid Customer Name is listed above, use it naturally or confirm it politely instead of re-asking blindly; only capture real Latin-script names.",
+        "  * Only mention Previous Notes or Disposition if the caller asks why you called or brings up prior contact.",
+    ])
+    return "\n".join(lines)
+
+# Build system instruction with unified consistency rules, caller record context, and live date/time
+def build_system_instruction(
+    custom_prompt: Optional[str] = None,
+    caller_context: Optional[Dict[str, Any]] = None,
+) -> str:
     ist = timezone(timedelta(hours=5, minutes=30))
     now = datetime.now(ist)
     current_date_str = now.strftime("%A, %d %B %Y")
     current_time_str = now.strftime("%I:%M %p")
     base_prompt = (custom_prompt if (custom_prompt and custom_prompt.strip()) else os.getenv("AGENT_SYSTEM_PROMPT", ""))
+    caller_block = format_caller_context_block(caller_context)
+    consistency_guardrails = (
+        f"\n\n### UNIVERSAL CONSISTENCY, IDENTITY & ANTI-DROPPING RULES (STRICT)\n"
+        f"- CONSISTENT WARM DELIVERY: Stay calm, patient, polite, and concise on every turn — strictly 1 short natural sentence per turn. Never sound frustrated, abrupt, or defensive even if the caller sounds confused.\n"
+        f"- LANGUAGE MIRRORING: Always reply in the caller's active language (Telugu, Hindi, or English); switch immediately when they speak Hindi or English.\n"
+        f"- IDENTITY ('Who are you?' / 'Kaun?' / 'Meeru evaru?'): Reply cleanly — Telugu: 'నేను అనన్య, స్వర్గసీమ ఓపెన్ ప్లాట్స్ నుంచి మాట్లాడుతున్నానండి.' | Hindi: 'Main Ananya, Swargaseema Open Plots se baat kar rahi hoon ji.' | English: 'I am Ananya calling from Swargaseema Open Plots.'\n"
+        f"- NOISE & SIDE-CHATTER (CRITICAL): NEVER treat ambient noise, static, TV/radio, office background voices, unclear syllables, or third-party side conversations (talking to a coworker/family member about unrelated work or personal plans) as 'interested' or 'not_interested'.\n"
+        f"- THIRD-PARTY SIDE-TALK CHECK: If the caller seems to be speaking to someone else nearby (not addressing Swargaseema/plots/you), IGNORE those remarks completely — wait patiently or ask politely once: Telugu 'అండి, మీరు నాతో మాట్లాడుతున్నారా?' | Hindi 'Ji, kya aap mujhse baat kar rahe hain?' | English 'Sorry, are you speaking with me?'.\n"
+        f"- NEVER HANG UP ON UNCLEAR VOICE OR CONFUSION: NEVER end the call or call end_call because voice is unclear, garbled, noisy, confused ('hello?', 'kya sun rahe ho?'), or due to surrounding room talk. Calmly clarify once in 1 short sentence if needed and keep listening.\n"
+        f"- MANDATORY 2-STEP CONFIRMATION BEFORE 'interested': Even if you hear 'haan', 'theek hai', 'ok', or a time like '4 baje', NEVER call end_call(disposition='interested') right away. First explicitly ask the caller to confirm a Swargaseema senior executive callback at that future time (e.g. 'Toh kya hamare Swargaseema senior executive aapko [Time] par call karein?'), collect/confirm their real name, wait for their direct 'Yes/Haan/Avunu', and ONLY then set caller_confirmed_callback=true and call end_call(disposition='interested').\n"
+        f"- STRICT DISPOSITION BOUNDARIES: ONLY invoke end_call(disposition='not_interested') when the caller clearly and directly declines the plots/callback offer itself. ONLY invoke end_call(disposition='interested') with verified Latin/English customer_name, future callback_time, and caller_confirmed_callback=true."
+    )
     temporal_context = (
         f"\n\n### REAL-TIME TEMPORAL CONTEXT\n"
         f"- Today's exact date is: {current_date_str}.\n"
         f"- Current time is: {current_time_str} IST.\n"
-        f"- PAST DATE CORRECTION: You know today's exact date is {current_date_str}. If the customer proposes any date that is in the past (before {current_date_str}), you must immediately correct them politely and ask for an upcoming date (e.g. today, tomorrow, or later this week). Do not accept or agree to any past date."
+        f"- PAST DATE CORRECTION: You know today's exact date is {current_date_str}. If the customer proposes any date or time already in the past (before {current_date_str}, {current_time_str} IST), politely ask for an upcoming future date/time. Never invoke end_call with a past slot."
     )
-    return base_prompt + temporal_context
+    return base_prompt + caller_block + consistency_guardrails + temporal_context
+
+# Validate that interested end_call tool invocations come from direct confirmation, not side-chatter
+def validate_interested_end_call(
+    args: Optional[Dict[str, Any]],
+    caller_context: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Validate direct caller confirmation, non-placeholder name, and explicit callback slot."""
+    data = args or {}
+    raw_confirmed = data.get("caller_confirmed_callback")
+    is_confirmed = raw_confirmed is True or str(raw_confirmed or "").strip().lower() == "true"
+    if not is_confirmed:
+        return None, None, "caller_confirmed_callback must be true after direct caller confirmation"
+
+    raw_name = data.get("customer_name") or (caller_context or {}).get("customer_name")
+    clean_name = db._clean_lead_name(raw_name)
+    if not clean_name or clean_name.lower() in ("sir", "madam", "ji", "bhai", "bro", "caller"):
+        return None, None, "missing verified customer_name"
+
+    raw_cb = str(data.get("callback_time") or "").strip()
+    if not raw_cb or raw_cb.lower() in ("none", "null", "unknown", "n/a", "--", "not provided", "anytime"):
+        return None, None, "missing explicit callback_time"
+
+    return clean_name, raw_cb, None
 
 # Retrieve active Gemini API key from rotation pool
 def get_gemini_api_key() -> str:
@@ -359,6 +442,7 @@ async def run_vobiz_agent(
     template_id: Optional[str] = None,
     vobiz_auth_id: Optional[str] = None,
     vobiz_auth_token: Optional[str] = None,
+    lead_context: Optional[Dict[str, Any]] = None,
 ) -> None:
     tracer = diagnostics.get_tracer(call_uuid, phone_number, batch_id=batch_id)
     transcript_enabled = db.is_transcript_enabled()
@@ -374,6 +458,19 @@ async def run_vobiz_agent(
     # Priority: explicitly passed template_id > batch_doc template_id > dialer fallback
     active_template_id = template_id or (batch_doc.get("template_id") if batch_doc else None) or "missed_calls"
     tpl = db.get_template(active_template_id)
+
+    caller_context = await asyncio.to_thread(
+        db.get_caller_context_for_agent,
+        call_uuid,
+        phone_number=phone_number,
+        batch_id=batch_id,
+        active_call=lead_context,
+    )
+    if caller_context:
+        logger.info(
+            f"[{call_uuid[:8]}] Loaded caller record context: keys={list(caller_context.keys())}, "
+            f"call_time={caller_context.get('call_time') or 'none'}"
+        )
 
     # Resolve greeting text and system prompt from template first, then batch_doc
     active_greeting = (tpl.get("greeting_telugu") if tpl else None) or (batch_doc.get("greeting_text") if batch_doc else None) or AGENT_GREETING
@@ -440,38 +537,209 @@ async def run_vobiz_agent(
     last_customer_speech_time: List[float] = [0.0]
     is_customer_speaking: List[bool] = [False]
     speech_frames_streak: List[int] = [0]
-    vad_buffer: bytearray = bytearray()
     vad_analyzer = SileroVADAnalyzer(sample_rate=16000)
     vad_analyzer.set_sample_rate(16000)
 
-    # Passive Silero VAD monitor for real-time customer voice detection
-    def handle_inbound_pcm(chunk: bytes):
-        nonlocal silence_state
-        vad_buffer.extend(chunk)
-        while len(vad_buffer) >= 1024:
-            window = bytes(vad_buffer[:1024])
-            del vad_buffer[:1024]
-            conf = vad_analyzer.voice_confidence(window)
-            if conf >= 0.45:
-                last_customer_speech_time[0] = time.time()
-                is_customer_speaking[0] = True
-                if conf >= 0.55 and not is_agent_speaking:
-                    speech_frames_streak[0] += 1
-                    if speech_frames_streak[0] >= 6:
-                        tracer.caller_speech_detected = True
-                        if not transcript_enabled and not farewell_concluded and silence_state != "TERMINATED":
-                            if silence_hangup_task[0] and not silence_hangup_task[0].done():
-                                silence_hangup_task[0].cancel()
-                            if silence_state in ("STAGE_1_WAITING", "STAGE_2_WAITING", "PROACTIVE_PROMPT_PENDING", "CLOSING_PENDING"):
-                                start_silence_timer(stage=1, timeout_sec=15.0)
-                else:
-                    speech_frames_streak[0] = 0
-            else:
-                speech_frames_streak[0] = 0
-                if time.time() - last_customer_speech_time[0] > 0.6:
-                    is_customer_speaking[0] = False
+    voice_rms_threshold = float(os.getenv("VOICE_RMS_THRESHOLD", "350"))
+    voice_vad_confidence = float(os.getenv("VOICE_VAD_CONFIDENCE", "0.72"))
+    voice_min_windows = int(os.getenv("VOICE_MIN_SPEECH_WINDOWS", "2"))
+    voice_hangover_sec = float(os.getenv("VOICE_HANGOVER_MS", "400")) / 1000.0
+    stage1_silence_sec = float(os.getenv("SILENCE_STAGE1_SEC", "18.0"))
+    stage2_silence_sec = float(os.getenv("SILENCE_STAGE2_SEC", "12.0"))
+    last_timer_reset_at: List[float] = [0.0]
 
-    serializer.on_inbound_audio = handle_inbound_pcm
+    def compute_pcm16_rms(pcm: bytes) -> float:
+        usable = len(pcm) - (len(pcm) % 2)
+        if usable <= 0:
+            return 0.0
+        samples = np.frombuffer(pcm[:usable], dtype=np.int16).astype(np.float32)
+        return float(np.sqrt(np.mean(samples * samples)))
+
+    def compute_vad_confidence(pcm_window: bytes) -> float:
+        raw_conf = vad_analyzer.voice_confidence(pcm_window)
+        if hasattr(raw_conf, "item"):
+            return float(np.asarray(raw_conf).item())
+        return float(raw_conf)
+
+    def filter_greeting_pcm(pcm: bytes) -> bytes | None:
+        """Return noise-gated PCM if greeting buffer contains clear speech above threshold, else None."""
+        usable = len(pcm) - (len(pcm) % 1024)
+        if usable < 1024:
+            return None
+        windows = [pcm[i : i + 1024] for i in range(0, usable, 1024)]
+        speech_flags: List[bool] = []
+        max_streak = 0
+        streak = 0
+        for w in windows:
+            rms = compute_pcm16_rms(w)
+            conf = compute_vad_confidence(w)
+            is_clear = rms >= voice_rms_threshold and conf >= voice_vad_confidence
+            speech_flags.append(is_clear)
+            streak = streak + 1 if is_clear else 0
+            if streak > max_streak:
+                max_streak = streak
+        if max_streak < max(voice_min_windows, 3):
+            return None
+        hangover_windows = max(1, int(voice_hangover_sec / 0.032))
+        hold_left = 0
+        out = bytearray()
+        for w, is_clear in zip(windows, speech_flags):
+            if is_clear:
+                hold_left = hangover_windows
+                out.extend(w)
+            elif hold_left > 0:
+                hold_left -= 1
+                out.extend(w)
+            else:
+                out.extend(b"\x00" * len(w))
+        return bytes(out)
+
+    class AudioThresholdGate(FrameProcessor):
+        """Discards below-threshold / unclear inbound audio with short pre-roll to protect word onsets."""
+
+        def __init__(self):
+            super().__init__(name="AudioThresholdGate")
+            self._vad_buf = bytearray()
+            self._pending: deque[tuple[InputAudioRawFrame, float]] = deque()
+            self._preroll_chunks = max(0, int(os.getenv("VOICE_PREROLL_CHUNKS", "2")))
+            self._gate_open_until = 0.0
+            self._speech_streak = 0
+            self._last_noise_log_at = 0.0
+            self._discarded_noise_chunks = 0
+
+        def reset(self):
+            self._vad_buf.clear()
+            self._pending.clear()
+            self._speech_streak = 0
+            self._gate_open_until = 0.0
+
+        def _evaluate_chunk(self, chunk: bytes) -> tuple[bool, bool, float]:
+            """Returns (gate_is_open_now, speech_just_confirmed, chunk_rms)."""
+            now = time.time()
+            chunk_rms = compute_pcm16_rms(chunk)
+            if farewell_concluded or silence_state == "TERMINATED" or serializer.is_greeting_playing:
+                self._speech_streak = 0
+                self._vad_buf.clear()
+                return False, False, chunk_rms
+
+            was_closed = now > self._gate_open_until
+            self._vad_buf.extend(chunk)
+            passed_window = False
+            saw_below_threshold = False
+            latest_rms = chunk_rms
+            latest_conf = 0.0
+
+            # Stricter barge-in gate while agent speaks so echo/chatter cannot cut bot mid-sentence
+            req_rms = (
+                max(voice_rms_threshold * 2.1, 750.0)
+                if is_agent_speaking
+                else voice_rms_threshold
+            )
+            req_conf = (
+                max(voice_vad_confidence + 0.08, 0.80)
+                if is_agent_speaking
+                else voice_vad_confidence
+            )
+            req_windows = max(voice_min_windows + 2, 4) if is_agent_speaking else voice_min_windows
+
+            while len(self._vad_buf) >= 1024:
+                window = bytes(self._vad_buf[:1024])
+                del self._vad_buf[:1024]
+                latest_rms = compute_pcm16_rms(window)
+                latest_conf = compute_vad_confidence(window)
+                strong_burst = (
+                    not is_agent_speaking
+                    and latest_rms >= voice_rms_threshold * 1.4
+                    and latest_conf >= max(voice_vad_confidence + 0.12, 0.82)
+                )
+                if latest_rms >= req_rms and latest_conf >= req_conf:
+                    self._speech_streak += 1
+                    if self._speech_streak >= req_windows or strong_burst:
+                        passed_window = True
+                else:
+                    self._speech_streak = 0
+                    if latest_rms >= 80.0:
+                        saw_below_threshold = True
+
+            if passed_window:
+                self._gate_open_until = now + voice_hangover_sec
+                last_customer_speech_time[0] = now
+                is_customer_speaking[0] = True
+                tracer.caller_speech_detected = True
+                if was_closed:
+                    logger.debug(
+                        f"[{call_uuid[:8]}] Voice gate opened (rms={latest_rms:.0f}, vad={latest_conf:.2f}, chunks_discarded={self._discarded_noise_chunks})"
+                    )
+                    self._discarded_noise_chunks = 0
+                if not is_agent_speaking and not serializer.is_greeting_playing:
+                    if silence_hangup_task[0] and not silence_hangup_task[0].done():
+                        silence_hangup_task[0].cancel()
+                    if (
+                        silence_state in ("STAGE_1_WAITING", "STAGE_2_WAITING", "PROACTIVE_PROMPT_PENDING", "CLOSING_PENDING")
+                        and (now - last_timer_reset_at[0]) >= 1.0
+                    ):
+                        last_timer_reset_at[0] = now
+                        start_silence_timer(stage=1, timeout_sec=stage1_silence_sec)
+                return True, was_closed, chunk_rms
+
+            if not was_closed and not serializer.is_greeting_playing:
+                return True, False, chunk_rms
+
+            if now - last_customer_speech_time[0] > 0.6:
+                is_customer_speaking[0] = False
+
+            if saw_below_threshold and not is_agent_speaking:
+                self._discarded_noise_chunks += 1
+                if now - self._last_noise_log_at >= 5.0:
+                    self._last_noise_log_at = now
+                    logger.info(
+                        f"[{call_uuid[:8]}] Discarded unclear/noise audio below threshold (rms={latest_rms:.0f} [min {req_rms:.0f}], vad={latest_conf:.2f} [min {req_conf:.2f}])"
+                    )
+            return False, False, chunk_rms
+
+        async def _flush_pending(self, force_zero: bool = False):
+            while self._pending:
+                queued_frame, _ = self._pending.popleft()
+                if force_zero and queued_frame.audio:
+                    queued_frame.audio = b"\x00" * len(queued_frame.audio)
+                await self.push_frame(queued_frame, FrameDirection.DOWNSTREAM)
+
+        async def process_frame(self, frame: Frame, direction: FrameDirection):
+            await super().process_frame(frame, direction)
+            if (
+                direction == FrameDirection.DOWNSTREAM
+                and isinstance(frame, InputAudioRawFrame)
+                and frame.audio
+            ):
+                gate_open, just_opened, chunk_rms = self._evaluate_chunk(frame.audio)
+                if gate_open:
+                    if just_opened and self._pending:
+                        preroll_floor = max(voice_rms_threshold * 0.55, 160.0)
+                        while self._pending:
+                            queued_frame, q_rms = self._pending.popleft()
+                            if q_rms < preroll_floor:
+                                queued_frame.audio = b"\x00" * len(queued_frame.audio)
+                            await self.push_frame(queued_frame, direction)
+                    elif self._pending:
+                        await self._flush_pending(force_zero=True)
+                    await self.push_frame(frame, direction)
+                elif self._preroll_chunks > 0 and not (farewell_concluded or silence_state == "TERMINATED" or serializer.is_greeting_playing):
+                    self._pending.append((frame, chunk_rms))
+                    while len(self._pending) > self._preroll_chunks:
+                        oldest, _ = self._pending.popleft()
+                        oldest.audio = b"\x00" * len(oldest.audio)
+                        await self.push_frame(oldest, direction)
+                else:
+                    await self._flush_pending(force_zero=True)
+                    frame.audio = b"\x00" * len(frame.audio)
+                    await self.push_frame(frame, direction)
+                return
+
+            if direction == FrameDirection.DOWNSTREAM and self._pending:
+                await self._flush_pending(force_zero=(time.time() > self._gate_open_until))
+            await self.push_frame(frame, direction)
+
+    threshold_gate = AudioThresholdGate()
 
     # Start or restart customer silence timeout monitoring
     def start_silence_timer(stage: int, timeout_sec: float):
@@ -521,7 +789,7 @@ async def run_vobiz_agent(
                 await asyncio.sleep(6.0)
                 if silence_state == "PROACTIVE_PROMPT_PENDING":
                     logger.info(f"Proactive prompt timed out for {call_uuid}, advancing to stage 2")
-                    start_silence_timer(stage=2, timeout_sec=10.0)
+                    start_silence_timer(stage=2, timeout_sec=stage2_silence_sec)
 
             asyncio.create_task(watchdog_stage2())
 
@@ -556,9 +824,15 @@ async def run_vobiz_agent(
 
             asyncio.create_task(watchdog_closing())
 
-    # Disconnect line cleanly after farewell audio plays out
-    async def inactivity_hangup(delay: float = 2.0):
+    # Disconnect line cleanly after farewell audio finishes playing out
+    async def inactivity_hangup(delay: float = 2.5):
         await asyncio.sleep(delay)
+        waited_for_speech = 0.0
+        while is_agent_speaking and waited_for_speech < 5.0:
+            await asyncio.sleep(0.2)
+            waited_for_speech += 0.2
+        if waited_for_speech > 0:
+            await asyncio.sleep(0.8)
         logger.info(f"Farewell completion hangup for {call_uuid}, terminating call")
         try:
             llm.set_audio_input_paused(True)
@@ -575,16 +849,48 @@ async def run_vobiz_agent(
     # Handler for end_call tool invoked by Gemini
     async def handle_end_call(params: FunctionCallParams) -> None:
         nonlocal farewell_concluded, silence_state
+
+        args = params.arguments or {}
+        raw_disp = str(args.get("disposition") or "dropped").strip().lower()
+        valid_disps = {"interested", "not_interested", "wrong_number", "not_talking", "dropped"}
+        disposition = raw_disp if raw_disp in valid_disps else "dropped"
+        reason = args.get("reason", "Call finished")
+
+        if disposition == "interested":
+            verified_name, verified_cb, reject_reason = validate_interested_end_call(args, caller_context=caller_context)
+            if reject_reason:
+                logger.warning(
+                    f"[{call_uuid[:8]}] Rejected premature interested end_call ({reject_reason}); keeping call open. args={args}"
+                )
+                tracer.record_event("premature_interested_rejected", {"reason": reject_reason})
+                if not is_agent_speaking:
+                    start_silence_timer(stage=1, timeout_sec=stage1_silence_sec)
+                await params.result_callback(
+                    {
+                        "status": "confirmation_required",
+                        "reason": reject_reason,
+                        "instruction": (
+                            "Do NOT end the call yet. The caller may have been speaking to someone else or details are incomplete. "
+                            "Ask politely in 1 short sentence if they are speaking with you and confirm directly whether our Swargaseema senior executive "
+                            "should call them back, including a clear future time and their name."
+                        ),
+                    },
+                    properties=FunctionCallResultProperties(run_llm=True),
+                )
+                return
+            customer_name = verified_name
+            callback_time = verified_cb
+        elif disposition == "not_talking":
+            customer_name = None
+            callback_time = None
+        else:
+            customer_name = db._clean_lead_name(args.get("customer_name")) or None
+            callback_time = None
+
         farewell_concluded = True
         if silence_timer_task[0] and not silence_timer_task[0].done():
             silence_timer_task[0].cancel()
         silence_state = "TERMINATED"
-
-        args = params.arguments or {}
-        disposition = args.get("disposition") or "dropped"
-        customer_name = args.get("customer_name")
-        callback_time = args.get("callback_time")
-        reason = args.get("reason", "Call finished")
 
         logger.info(
             f"Tool end_call executed for {call_uuid}: disposition={disposition}, "
@@ -609,28 +915,38 @@ async def run_vobiz_agent(
         )
 
         if silence_hangup_task[0] is None or silence_hangup_task[0].done():
-            silence_hangup_task[0] = asyncio.create_task(inactivity_hangup(delay=2.0))
+            silence_hangup_task[0] = asyncio.create_task(inactivity_hangup(delay=4.5))
 
     end_call_function = FunctionSchema(
         name="end_call",
         description=(
-            "Hang up the phone call ONLY when the conversation naturally concludes after scheduling a callback (interested), "
-            "when the caller explicitly declines (not_interested), or indicates wrong number (wrong_number). "
-            "NEVER call this tool for silence; silence timeouts are automatically managed by the system."
+            "Hang up the phone call ONLY when the conversation clearly and cleanly concludes: after directly confirming a future Swargaseema callback with an engaged caller (interested), "
+            "when the caller directly and explicitly declines the offer (not_interested), or indicates wrong number (wrong_number). "
+            "NEVER call end_call for unclear, garbled, or noisy audio, third-party side conversations not directed at you, or caller confusion ('hello?', 'kya sun rahe ho?') — keep the call open instead. "
+            "NEVER select 'interested' from background/side-talk or without asking the caller to confirm Swargaseema's callback first."
         ),
         properties={
             "disposition": {
                 "type": "string",
                 "enum": ["interested", "not_interested", "wrong_number"],
-                "description": "Call outcome disposition.",
+                "description": (
+                    "Call outcome disposition: 'interested' (ONLY when caller directly confirmed a Swargaseema senior executive callback + future slot + name), "
+                    "'not_interested' (caller explicitly and directly declines the callback/plots offer), or 'wrong_number' (wrong recipient)."
+                ),
+            },
+            "caller_confirmed_callback": {
+                "type": "boolean",
+                "description": (
+                    "REQUIRED TRUE for 'interested': True ONLY if the caller directly addressed you and explicitly said yes to a Swargaseema executive callback at the stated future time (never true from side chatter)."
+                ),
             },
             "customer_name": {
                 "type": "string",
-                "description": "Full or first name of caller in English Latin letters only (e.g. 'Shiva', 'Ramesh', 'Priya'). Never output in Telugu or Hindi script.",
+                "description": "Full or first name clearly spoken by the caller (or verified from Caller Record) in English Latin letters only (e.g. 'Shiva', 'Ramesh', 'Priya'). Never pass 'unknown' or guess from noise.",
             },
             "callback_time": {
                 "type": "string",
-                "description": "Agreed callback date and time in English only (e.g. 'Today by 5:00 PM', 'Tomorrow 11:00 AM'). Never output in Telugu or Hindi script.",
+                "description": "Explicitly agreed future callback date and time in English only (e.g. 'Today by 5:00 PM', 'Tomorrow 11:00 AM'). Never infer from side chatter or background voices.",
             },
             "reason": {
                 "type": "string",
@@ -646,14 +962,16 @@ async def run_vobiz_agent(
     llm = GeminiLiveLLMService(
         api_key=get_gemini_api_key(),
         settings=GeminiLiveLLMService.Settings(
-            system_instruction=build_system_instruction(active_system_prompt),
+            system_instruction=build_system_instruction(active_system_prompt, caller_context=caller_context),
             voice=GEMINI_VOICE,
             model=GEMINI_MODEL,
+            temperature=GEMINI_TEMPERATURE,
+            top_p=GEMINI_TOP_P,
             vad=GeminiVADParams(
                 start_sensitivity=StartSensitivity.START_SENSITIVITY_LOW,
                 end_sensitivity=EndSensitivity.END_SENSITIVITY_LOW,
-                prefix_padding_ms=int(os.getenv("VAD_PREFIX_PADDING_MS", "300")),
-                silence_duration_ms=int(os.getenv("VAD_SILENCE_MS", "500")),
+                prefix_padding_ms=int(os.getenv("VAD_PREFIX_PADDING_MS", "250")),
+                silence_duration_ms=int(os.getenv("VAD_SILENCE_MS", "750")),
             ),
         ),
         tools=tools,
@@ -763,7 +1081,7 @@ async def run_vobiz_agent(
     # Save agent turns and advance silence recovery lifecycle
     @assistant_aggregator.event_handler("on_assistant_turn_stopped")
     async def on_agent_spoken(aggregator, message: AssistantTurnStoppedMessage):
-        nonlocal is_agent_speaking, silence_state, current_language
+        nonlocal is_agent_speaking, silence_state, current_language, farewell_concluded
         is_agent_speaking = False
         serializer.agent_speaking_started_at = 0.0
         has_text = bool(message and message.content and message.content.strip())
@@ -784,37 +1102,36 @@ async def run_vobiz_agent(
             if farewell_concluded or silence_state == "TERMINATED":
                 if silence_hangup_task[0] and not silence_hangup_task[0].done():
                     silence_hangup_task[0].cancel()
-                silence_hangup_task[0] = asyncio.create_task(inactivity_hangup(delay=1.5))
+                silence_hangup_task[0] = asyncio.create_task(inactivity_hangup(delay=2.2))
                 return
 
             if silence_state == "PROACTIVE_PROMPT_PENDING":
                 tracer.record_event("proactive_prompt_completed", {"language": current_language})
-                start_silence_timer(stage=2, timeout_sec=10.0)
+                start_silence_timer(stage=2, timeout_sec=stage2_silence_sec)
             elif silence_state == "CLOSING_PENDING":
                 tracer.record_event("closing_message_completed", {"language": current_language})
-                silence_state = "TERMINATING"
+                silence_state = "TERMINATED"
+                farewell_concluded = True
                 final_disp = "not_talking" if tracer.turns_count <= 2 else "dropped"
                 tracer.record_event("silence_disconnect_executed", {"call_uuid": call_uuid, "disposition": final_disp})
                 db.record_disposition(
                     call_uuid=call_uuid,
                     disposition=final_disp,
-                    reason="Customer silence timeout (15s + 10s)",
+                    reason="Customer silence timeout",
                 )
-                try:
-                    await vobiz_api.hangup_call(call_uuid)
-                except Exception as exc:
-                    logger.warning(f"Failed to execute carrier hangup for {call_uuid}: {exc}")
-                if task_ref[0] and not task_ref[0].has_finished():
-                    await task_ref[0].queue_frame(EndFrame())
+                if silence_hangup_task[0] and not silence_hangup_task[0].done():
+                    silence_hangup_task[0].cancel()
+                silence_hangup_task[0] = asyncio.create_task(inactivity_hangup(delay=2.2))
             elif farewell_concluded:
                 if silence_hangup_task[0] and not silence_hangup_task[0].done():
                     silence_hangup_task[0].cancel()
-                silence_hangup_task[0] = asyncio.create_task(inactivity_hangup(delay=1.5))
+                silence_hangup_task[0] = asyncio.create_task(inactivity_hangup(delay=2.2))
             else:
-                start_silence_timer(stage=1, timeout_sec=15.0)
+                start_silence_timer(stage=1, timeout_sec=stage1_silence_sec)
 
     pipeline = Pipeline([
         transport.input(),
+        threshold_gate,
         user_aggregator,
         llm,
         transport.output(),
@@ -905,24 +1222,28 @@ async def run_vobiz_agent(
         serializer.is_greeting_playing = False
         llm.set_audio_input_paused(False)
 
-        # Forward any caller audio spoken near greeting end directly to Gemini
+        # Forward caller audio from greeting window only if clear speech exceeds threshold
         if serializer.greeting_inbound_buffer and llm._session:
             buffered_audio = bytes(serializer.greeting_inbound_buffer)
             serializer.greeting_inbound_buffer.clear()
-            try:
-                await llm._session.send_realtime_input(
-                    audio=Blob(data=buffered_audio, mime_type="audio/pcm;rate=16000")
-                )
-                logger.info(f"Forwarded {len(buffered_audio)} bytes of caller audio from greeting window")
-            except Exception as exc:
-                logger.warning(f"Failed to forward greeting caller audio: {exc}")
+            gated_greeting_audio = filter_greeting_pcm(buffered_audio)
+            if gated_greeting_audio:
+                try:
+                    await llm._session.send_realtime_input(
+                        audio=Blob(data=gated_greeting_audio, mime_type="audio/pcm;rate=16000")
+                    )
+                    logger.info(f"Forwarded {len(gated_greeting_audio)} bytes of clear caller audio from greeting window")
+                except Exception as exc:
+                    logger.warning(f"Failed to forward greeting caller audio: {exc}")
+            else:
+                logger.info(f"Discarded {len(buffered_audio)} bytes of below-threshold audio from greeting window")
 
         t_greet_end = time.time()
         logger.info(f"[TIMING] [{call_uuid[:8]}] 6. Greeting completed at {t_greet_end:.3f} (+{t_greet_end - t_ans:.3f}s from answer)")
         tracer.record_event("greeting_completed", {"elapsed_from_answer": round(t_greet_end - t_ans, 3)})
 
         # Start initial Stage 1 silence monitoring after greeting completes
-        start_silence_timer(stage=1, timeout_sec=15.0)
+        start_silence_timer(stage=1, timeout_sec=stage1_silence_sec)
 
     greeting_task = asyncio.create_task(play_cached_greeting())
 
@@ -931,24 +1252,25 @@ async def run_vobiz_agent(
         logger.info(f"Vobiz WebSocket connected for call {call_uuid}")
         tracer.record_event("vobiz_stream_connected", {"stream_id": serializer._stream_id})
         tracer.record_event("gemini_session_ready", {"model": GEMINI_MODEL, "voice": GEMINI_VOICE})
-        # Seed conversation context so model knows greeting was delivered and waits for customer
+        # Seed concise initial turn state referencing unified system_instruction rules
+        ctx_bits: List[str] = []
+        if caller_context.get("customer_name"):
+            ctx_bits.append(f"Name={caller_context['customer_name']}")
+        if caller_context.get("call_time"):
+            ctx_bits.append(f"CalledAt={caller_context['call_time']}")
+        ctx_summary = f" Caller record: {', '.join(ctx_bits)}." if ctx_bits else ""
+
+        turn_behavior = (
+            f"Follow the active template script, Caller Record facts, and Universal Consistency Rules in system_instruction.{ctx_summary} "
+            f"Mirror the caller's language immediately (Telugu/Hindi/English), speak strictly 1 warm concise sentence per turn, "
+            f"ignore third-party side conversations and ask cleanly if they are talking to you, handle 'Who are you?' and 'When did I call?' factually, "
+            f"and before calling end_call(disposition='interested') ALWAYS get explicit direct yes to a Swargaseema callback + future slot + name (caller_confirmed_callback=true)."
+        )
         dev_instruction = (
-            f"Call connected. You have already spoken the opening greeting: '{active_greeting}'. "
-            f"Do not repeat the opening greeting. Listen attentively. "
-            f"Follow the conversation stages and objection handling rules defined in your system prompt. "
-            f"LANGUAGE MIRRORING RULES (STRICT): "
-            f"- You must always speak in the exact language the caller is speaking. "
-            f"- The conversation starts with the opening greeting. "
-            f"- THE MOMENT the caller speaks in Hindi (e.g. 'Haan', 'Bolo', 'Kaun', 'Kya', 'Nahi', 'Kahan se', or Hindi speech), immediately switch to Hindi and continue all turns in Hindi. "
-            f"- If the caller speaks English, converse in English. "
-            f"- STRICT: Speak only 1 single sentence per turn. Never repeat any sentence or utterance. "
-            f"- SILENCE RECOVERY: If you receive a system instruction that caller is silent, ask if they can hear you in 1 short sentence in the active language. If still silent, say polite farewell and stop. "
-            f"- CALLBACK TIME HANDLING: Accept any natural timeframe the caller provides (e.g. '4 PM', 'kal', 'shaam ko', 'Sunday'). Do NOT over-interrogate. Acknowledge timeframe, confirm name, and invoke end_call with disposition='interested'. ALWAYS provide customer_name and callback_time in Latin/English script. "
-            f"- DISPOSITION RULES: Only invoke end_call for interested, not_interested, or wrong_number. Silence timeouts are automated. "
-            f"- When saying goodbye or concluding, speak the single farewell sentence once and stop."
+            f"Call connected. Opening greeting already delivered: '{active_greeting}'. "
+            f"Do not repeat the greeting; listen attentively and respond cleanly. {turn_behavior}"
         ) if greeting_pcm else (
-            f"Call connected. Greet the customer now by speaking this exact opening greeting in a warm, natural tone: '{active_greeting}'. "
-            f"Do not add any other words. Speak only the greeting and wait for customer response."
+            f"Call connected. Speak ONLY this opening greeting in a warm natural tone and wait: '{active_greeting}'. {turn_behavior}"
         )
 
         context.add_message({
@@ -973,7 +1295,7 @@ async def run_vobiz_agent(
         if silence_timer_task[0] and not silence_timer_task[0].done():
             silence_timer_task[0].cancel()
         serializer.on_inbound_audio = None
-        vad_buffer.clear()
+        threshold_gate.reset()
         await task.cancel()
 
     runner = WorkerRunner(handle_sigint=False)

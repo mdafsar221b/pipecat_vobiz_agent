@@ -66,6 +66,15 @@ export function getDispositionConfig(disposition) {
         border: 'border-orange-200',
         dot: 'bg-orange-500',
       };
+    case 'unclear_noise':
+    case 'unclear noise':
+      return {
+        label: 'Unclear / Noise',
+        bg: 'bg-amber-50',
+        text: 'text-amber-800',
+        border: 'border-amber-200',
+        dot: 'bg-amber-500',
+      };
     case 'no_answer':
     case 'busy':
       return {

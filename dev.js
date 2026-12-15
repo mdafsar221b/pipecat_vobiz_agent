@@ -31,14 +31,44 @@ function getBackendPort() {
   return parseInt(process.env.PORT || process.env.HTTP_PORT || '8000', 10);
 }
 
+// Detect cloudflared binary across project root and standard macOS/Linux locations
+function getCloudflaredExecutable() {
+  const candidates = process.platform === 'win32'
+    ? [path.join(__dirname, 'cloudflared.exe')]
+    : [
+        path.join(__dirname, 'cloudflared'),
+        '/opt/homebrew/bin/cloudflared',
+        '/usr/local/bin/cloudflared',
+        '/usr/bin/cloudflared',
+      ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+// Read current PUBLIC_URL from .env or environment
+function getConfiguredPublicUrl() {
+  const envPath = path.join(__dirname, '.env');
+  if (fs.existsSync(envPath)) {
+    const envContent = fs.readFileSync(envPath, 'utf8');
+    const match = envContent.match(/^PUBLIC_URL\s*=\s*(.*)$/m);
+    if (match) return match[1].trim().replace(/^["']|["']$/g, '');
+  }
+  return (process.env.PUBLIC_URL || '').trim();
+}
+
+// Extract generated Quick Tunnel URL while ignoring Cloudflare API host
+function extractQuickTunnelUrl(text) {
+  const matches = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/gi) || [];
+  return matches.find((u) => !/^https:\/\/api\.trycloudflare\.com$/i.test(u)) || null;
+}
+
 // Update PUBLIC_URL in .env file with active tunnel URL
 function updateEnvPublicUrl(url) {
   const envPath = path.join(__dirname, '.env');
   try {
     if (fs.existsSync(envPath)) {
       let envContent = fs.readFileSync(envPath, 'utf8');
-      if (envContent.includes('PUBLIC_URL=')) {
-        envContent = envContent.replace(/^PUBLIC_URL=.*$/m, `PUBLIC_URL=${url}`);
+      if (/^PUBLIC_URL\s*=/m.test(envContent)) {
+        envContent = envContent.replace(/^PUBLIC_URL\s*=.*$/m, `PUBLIC_URL=${url}`);
       } else {
         envContent += `\nPUBLIC_URL=${url}\n`;
       }
@@ -61,7 +91,18 @@ console.log('='.repeat(60));
 
 // Start services sequentially: tunnel first, then backend and frontend
 async function main() {
-  const cloudflaredExe = path.join(__dirname, 'cloudflared.exe');
+  const cloudflaredExe = getCloudflaredExecutable();
+  const configuredPublicUrl = getConfiguredPublicUrl();
+  const hasLocalTunnelBinary = Boolean(
+    cloudflaredExe && path.dirname(cloudflaredExe) === __dirname
+  );
+  const shouldAutoTunnel = Boolean(
+    cloudflaredExe &&
+      (hasLocalTunnelBinary ||
+        !configuredPublicUrl ||
+        /trycloudflare\.com|localhost|127\.0\.0\.1/i.test(configuredPublicUrl))
+  );
+
   let tunnelProcess = null;
   let backend = null;
   let frontend = null;
@@ -87,9 +128,9 @@ async function main() {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  // 1. Initialize tunnel if available
-  if (fs.existsSync(cloudflaredExe)) {
-    console.log('  Establishing Cloudflare tunnel...');
+  // 1. Initialize quick tunnel if available and not using a permanent custom domain
+  if (shouldAutoTunnel) {
+    console.log(`  Establishing Cloudflare tunnel (IPv4) via ${cloudflaredExe}...`);
 
     // Terminate any previous orphan cloudflared instances on Windows
     if (process.platform === 'win32') {
@@ -101,18 +142,28 @@ async function main() {
       }
     }
 
-    tunnelProcess = spawn(cloudflaredExe, ['tunnel', '--url', `http://127.0.0.1:${backendPort}`], {
+    const tunnelArgs = [
+      'tunnel',
+      '--edge-ip-version',
+      '4',
+      '--url',
+      `http://127.0.0.1:${backendPort}`,
+    ];
+    tunnelProcess = spawn(cloudflaredExe, tunnelArgs, {
       cwd: __dirname,
       shell: false,
     });
 
+    tunnelProcess.on('error', (err) => {
+      console.warn(`  Warning: Failed to run cloudflared (${err.message})`);
+    });
+
     // Permanent listener: updates .env whenever cloudflared emits an active tunnel URL
     const onTunnelData = (data) => {
-      const text = data.toString();
-      const match = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-      if (match) {
-        updateEnvPublicUrl(match[0]);
-        process.env.PUBLIC_URL = match[0];
+      const url = extractQuickTunnelUrl(data.toString());
+      if (url && process.env.PUBLIC_URL !== url) {
+        updateEnvPublicUrl(url);
+        process.env.PUBLIC_URL = url;
       }
     };
     tunnelProcess.stdout.on('data', onTunnelData);
@@ -120,23 +171,46 @@ async function main() {
 
     // Allow up to 25s for initial tunnel connection before proceeding
     const waitForTunnel = new Promise((resolve) => {
+      const cleanupListeners = () => {
+        tunnelProcess.stdout.off('data', checkUrl);
+        tunnelProcess.stderr.off('data', checkUrl);
+        tunnelProcess.off('exit', onExit);
+      };
+
       const timeout = setTimeout(() => {
+        cleanupListeners();
         console.log('  Tunnel connection took >25s, proceeding with background sync...');
         resolve(null);
       }, 25000);
 
+      const onExit = (code) => {
+        clearTimeout(timeout);
+        cleanupListeners();
+        console.warn(`  Warning: cloudflared exited early (code ${code}).`);
+        resolve(null);
+      };
+
       const checkUrl = (data) => {
-        const match = data.toString().match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-        if (match) {
+        const text = data.toString();
+        const url = extractQuickTunnelUrl(text);
+        if (url) {
           clearTimeout(timeout);
-          resolve(match[0]);
+          cleanupListeners();
+          resolve(url);
+          return;
+        }
+        if (/ERR .*timeout|failed to/i.test(text)) {
+          console.warn(`  [cloudflared] ${text.trim()}`);
         }
       };
       tunnelProcess.stdout.on('data', checkUrl);
       tunnelProcess.stderr.on('data', checkUrl);
+      tunnelProcess.on('exit', onExit);
     });
 
     await waitForTunnel;
+  } else if (configuredPublicUrl) {
+    console.log(`  Using configured PUBLIC_URL: ${configuredPublicUrl}`);
   }
 
   // 2. Spawn Python backend server

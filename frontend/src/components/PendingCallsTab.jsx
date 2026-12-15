@@ -338,8 +338,14 @@ export default function PendingCallsTab({
     setIsQueueing(true);
     const leads = selectedCalls.map((c) => ({
       phone_number: c.phone_number,
-      customer_name: c.customer_name || '',
+      customer_name: c.customer_name && c.customer_name !== '--' ? c.customer_name : '',
       source: c.source || 'CRM Missed Call',
+      call_time: c.createdAt || c.date || '',
+      missed_call_date: c.date || '',
+      status: c.status || '',
+      callback_attempts: c.callback_attempts ?? 0,
+      crm_disposition: c.crm_disposition || c.ai_disposition || '',
+      notes: c.notes || c.crm_disposition || '',
     }));
 
     const dateRangeStr = startDate === endDate ? startDate : `${startDate} to ${endDate}`;
@@ -426,6 +432,9 @@ export default function PendingCallsTab({
     } else if (d === 'not_talking') {
       badgeClass = 'bg-amber-50 text-amber-800 border-amber-200';
       label = 'Not Talking';
+    } else if (d === 'unclear_noise' || d === 'unclear noise') {
+      badgeClass = 'bg-amber-50 text-amber-800 border-amber-200';
+      label = 'Unclear / Noise';
     } else if (d === 'dropped') {
       badgeClass = 'bg-red-50 text-red-700 border-red-200';
       label = 'Dropped';
@@ -764,7 +773,21 @@ export default function PendingCallsTab({
                       <Button
                         size="xs"
                         variant="outline"
-                        onClick={() => onTriggerManualDial(c.phone_number, c.customer_name || '')}
+                        onClick={() =>
+                          onTriggerManualDial(
+                            c.phone_number,
+                            c.customer_name && c.customer_name !== '--' ? c.customer_name : '',
+                            {
+                              source: c.source || 'CRM Missed Call',
+                              call_time: c.createdAt || c.date || '',
+                              missed_call_date: c.date || '',
+                              status: c.status || '',
+                              callback_attempts: c.callback_attempts ?? 0,
+                              crm_disposition: c.crm_disposition || c.ai_disposition || '',
+                              notes: c.notes || c.crm_disposition || '',
+                            }
+                          )
+                        }
                         disabled={isDialingManual}
                         className="h-6 gap-1 px-2 text-xs font-semibold text-[#008792]"
                       >

@@ -431,9 +431,12 @@ export default function BatchesTab({
         if (batchKpiFilter === 'silent') {
           return (
             rawDisp === 'not_talking' ||
+            rawDisp === 'unclear_noise' ||
             rawDisp === 'silent' ||
             disp === 'not talking' ||
             disp === 'not_talking' ||
+            disp === 'unclear noise' ||
+            disp === 'unclear_noise' ||
             disp === 'silent'
           );
         }

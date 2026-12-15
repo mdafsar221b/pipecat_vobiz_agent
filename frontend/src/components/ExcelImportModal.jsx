@@ -290,11 +290,19 @@ export default function ExcelImportModal({
         handleOpenChange(false);
       } else {
         // Queue as Campaign Batch to Outbound Dialer
-        const leads = filteredLeads.map((l) => ({
-          phone_number: l.phone_number,
-          customer_name: l.customer_name,
-          source: l.source || `Excel: ${file?.name || 'Batch'}`,
-        }));
+        const leads = filteredLeads.map((l) => {
+          const cleanName = l.customer_name && !/^Lead #\d+$/i.test(l.customer_name) ? l.customer_name : '';
+          return {
+            phone_number: l.phone_number,
+            customer_name: cleanName,
+            source: l.source || `Excel: ${file?.name || 'Batch'}`,
+            call_time: l.has_explicit_date ? (l.call_time || '') : '',
+            status: l.status || '',
+            crm_disposition: l.crm_disposition || '',
+            notes: l.notes || '',
+            extra_details: l.rawRow || {},
+          };
+        });
 
         const finalBatchName =
           batchName.trim() ||

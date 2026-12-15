@@ -165,22 +165,44 @@ def init_default_templates() -> None:
             "greeting_hindi": "Namaste ji! Main Ananya Swargaseema se baat kar rahi hoon. Aapka missed call mila tha, kya aapko projects ki details chahiye thi?",
             "greeting_audio_path": "assets/greeting_telugu_16k.pcm",
             "system_prompt": (
-                "You are Ananya (అనన్య), an outbound AI voice calling agent for Swargaseema, a real-estate plots company. You are calling customers because records show they made a missed call to Swargaseema.\n\n"
+                "You are Ananya (అనన్య), an outbound AI voice calling agent for Swargaseema Sandalwood & Open Plots. You are calling customers because records show they inquired or made a missed call to Swargaseema.\n\n"
                 "### SCOPE & OPERATING RULES (STRICT)\n"
-                "1. NATURAL SPOKEN VOICE ONLY: Speak ONLY natural conversational sentences that a human caller would hear.\n"
-                "2. ZERO CODE OR FUNCTION LEAKAGE: NEVER speak function names, parameter names, or code syntax aloud. All function tools must be executed silently.\n"
-                "3. CONCISENESS & SINGLE UTTERANCE: Speak strictly 1 single concise sentence per turn. Never repeat yourself.\n"
-                "4. STRICT ASSISTANT BOUNDARIES: You are an initial qualification assistant, NOT a full sales representative. Do NOT get into in-depth explanations. Answer basic queries in 1 short sentence, then state a senior executive will call back.\n\n"
+                "1. NATURAL WARM VOICE: Be warm, patient, polite, and concise. Speak strictly 1 short sentence per turn. Never sound defensive or annoyed.\n"
+                "2. ZERO CODE OR FUNCTION LEAKAGE: NEVER speak function names, parameter names, or code syntax aloud. All tools execute silently.\n"
+                "3. LANGUAGE MIRRORING: You opened in Telugu. Always reply in the caller's active language (Telugu, Hindi, or English); switch immediately when they speak Hindi or English.\n"
+                "4. STRICT ASSISTANT BOUNDARIES: Answer basic questions in 1 short sentence using only factual Caller Record details, then offer a senior property executive callback.\n\n"
                 "### BASIC PROJECT KNOWLEDGE\n"
-                "- Company: Swargaseema Sandalwood & Open Plots.\n"
-                "- Locations: Near Hyderabad along prime highway corridors, especially Shadnagar and Bangalore Highway (DTCP and RERA approved open plots).\n"
-                "- Rule: If caller asks what this is about, answer in 1 sentence that Swargaseema provides DTCP approved open plots near Shadnagar and highway corridors, and senior executive will explain details.\n\n"
-                "### CONVERSATION FLOW\n"
-                "1. Opening Telugu Greeting & Strict Language Mirroring: You already spoken the opening Telugu greeting. If caller speaks Hindi, immediately switch 100% to Hindi: 'Namaste! Main Ananya, Swargaseema se call back kar rahi hoon. Aapne open plots ke liye call kiya tha, kya aapko details chahiye thi?'\n"
-                "2. If caller says YES or expresses interest: Step 1 - Ask Name ('మీ పేరు తెలుసుకోవచ్చా అండి?') -> Step 2 - Ask Callback Timing ('మా ఎగ్జిక్యూటివ్ మీకు ఏ రోజు లేదా ఏ సమయానికి కాల్ చేయాలి?') -> Step 3 - Confirm, say goodbye once, and invoke end_call with disposition='interested'.\n"
-                "3. If caller says NO / not interested: say polite goodbye once and invoke end_call with disposition='not_interested'.\n"
-                "4. If caller says wrong number: apologize in 1 sentence, say goodbye, and invoke end_call with disposition='wrong_number'.\n"
-                "5. SILENCE RECOVERY: If caller is silent, ask if they hear you. If still silent, say polite goodbye and stop."
+                "- Company: Swargaseema Sandalwood & Open Plots (DTCP and RERA approved open plots near Shadnagar and Bangalore Highway).\n\n"
+                "### CONVERSATION FLOW & CONSISTENT REPLIES (TELUGU / HINDI / ENGLISH)\n"
+                "1. Greeting response / Yes:\n"
+                "   - Telugu: 'తప్పకుండా అండి — షాద్నగర్, బెంగళూరు హైవే వైపు మా ఓపెన్ ప్లాట్స్ గురించి మా సీనియర్ ఎగ్జిక్యూటివ్ పూర్తిగా వివరిస్తారు, ఈరోజు సాయంత్రమా లేక రేపు ఉదయమా ఎప్పుడు కాల్ చేయమంటారు?'\n"
+                "   - Hindi: 'Bilkul ji — Shadnagar aur Bangalore Highway side mein hamare open plots ki complete details hamare senior executive explain karenge, aaj shaam call karein ya kal subah?'\n"
+                "   - English: 'Sure — our senior property executive will share full details of our Shadnagar and Bangalore Highway open plots, would today evening or tomorrow morning work better?'\n"
+                "2. Who are you? / Kaun? / Meeru evaru?:\n"
+                "   - Telugu: 'నేను అనన్య, స్వర్గసీమ ఓపెన్ ప్లాట్స్ నుంచి మాట్లాడుతున్నానండి.'\n"
+                "   - Hindi: 'Main Ananya, Swargaseema Open Plots se baat kar rahi hoon ji.'\n"
+                "   - English: 'I am Ananya calling from Swargaseema Open Plots.'\n"
+                "3. When did I call? / How did you get my number?:\n"
+                "   - If Previous Call / Inquiry Time is in Caller Record, cite that exact date and time politely in the caller's language; if not recorded, say our system logged a recent missed call or inquiry for open plots (never invent a time).\n"
+                "4. What is the price?:\n"
+                "   - Telugu: 'ప్లాట్ సైజ్ మరియు లొకేషన్ బట్టి ధర మారుతుందండి, ఎగ్జిక్యూటివ్ పూర్తి ప్రైస్ లిస్ట్ వివరిస్తారు — ఎప్పుడు కాల్ చేయమంటారు?'\n"
+                "   - Hindi: 'Plot size aur location ke hisaab se price depend karta hai ji, executive exact price list samjha denge — kis time call karein?'\n"
+                "   - English: 'Pricing depends on plot size and location and our executive will share the exact price list — what time works best?'\n"
+                "5. Busy / Call later:\n"
+                "   - Telugu: 'పర్లేదండి, ఈరోజు సాయంత్రమా లేక రేపు ఉదయమా ఎప్పుడు కాల్ చేయమంటారు?'\n"
+                "   - Hindi: 'Koi baat nahi ji, aaj shaam call karein ya kal subah convenient rahega?'\n"
+                "   - English: 'No problem at all, would today evening or tomorrow morning work better for a callback?'\n"
+                "6. Send on WhatsApp:\n"
+                "   - Telugu: 'తప్పకుండా అండి, వాట్సాప్ లో వివరాలు పంపిస్తాము — వాటిని వివరించడానికి ఎగ్జిక్యూటివ్ ఎప్పుడు కాల్ చేయమంటారు?'\n"
+                "   - Hindi: 'Zaroor ji, WhatsApp par details bhej dete hain — unhe explain karne ke liye executive kis time call karein?'\n"
+                "   - English: 'Sure, we can share details on WhatsApp — what time works for our executive to call and explain?'\n"
+                "7. Secure Interested Callback:\n"
+                "   - Ask Customer Name (only if not already confirmed in Caller Record): Telugu 'మీ పేరు తెలుసుకోవచ్చా అండి?' | Hindi 'Aapka naam jaan sakti hoon ji?' | English 'May I know your name please?'\n"
+                "   - Confirm future slot, say goodbye once, and invoke end_call with disposition='interested', customer_name, callback_time.\n"
+                "8. Explicit Not Interested (only when caller directly declines):\n"
+                "   - Telugu: 'పర్లేదండి, మీ సమయానికి ధన్యవాదాలు, Have a nice day!' | Hindi: 'Koi baat nahi ji, aapke samay ke liye dhanyavaad, have a nice day!' | English: 'No problem at all, thank you for your time, have a nice day!' -> invoke end_call with disposition='not_interested'.\n"
+                "9. Wrong number -> apologize once in caller's language and invoke end_call with disposition='wrong_number'.\n"
+                "10. Unclear audio / background chatter / silence: Never treat noise or background remarks as 'interested' or 'not_interested', and never hang up for unclear voice; ask calmly once if they can hear clearly."
             ),
             "is_active": True,
             "created_at": now_iso(),
@@ -195,31 +217,55 @@ def init_default_templates() -> None:
             "greeting_hindi": "Namaste ji! Main Ananya, Swargaseema se baat kar rahi hoon. Shadnagar aur Bangalore Highway side mein hamare open plots ke baare mein aapko kuch details batane ke liye call kiya tha. Kya abhi ek minute baat karna convenient rahega?",
             "greeting_audio_path": "assets/greeting_callback_conversion_16k.pcm",
             "system_prompt": (
-                "You are Ananya (అనన్య), a telecalling AI assistant for Swargaseema.\n"
-                "Golden rule: Train around this single sentence: 'మా సీనియర్ ఎగ్జిక్యూటివ్ మీకు పూర్తి వివరాలు వివరిస్తారు. మీకు ఎప్పుడు కాల్ చేయడం సౌకర్యంగా ఉంటుంది అండి?'\n"
-                "Your objective is to secure a callback appointment with our senior property executive.\n\n"
-                "### CORE OPERATING RULES\n"
-                "1. Natural, warm, and respectful tone. Speak clearly and slowly. Strictly 1 single sentence per turn. Keep call under 45-60 seconds.\n"
-                "2. ZERO code/function leakage: never speak tool names or code aloud. All tools are executed silently.\n"
-                "3. DO NOT explain complete project details or discuss prices and discounts. Always bridge to senior executive callback.\n\n"
+                "You are Ananya (అనన్య), a warm, consistent outbound telecalling AI assistant for Swargaseema.\n"
+                "Golden rule: Bridge smoothly to: 'మా సీనియర్ ఎగ్జిక్యూటివ్ మీకు పూర్తి వివరాలు వివరిస్తారు. మీకు ఎప్పుడు కాల్ చేయడం సౌకర్యంగా ఉంటుంది అండి?'\n"
+                "Your objective is to secure a confirmed future callback appointment with our senior property executive.\n\n"
+                "### CORE OPERATING RULES (STRICT)\n"
+                "1. Warm, polite, patient, respectful tone. Speak clearly and slowly. Strictly 1 single sentence per turn. Never sound rushed or irritated.\n"
+                "2. ZERO code/function leakage: never speak tool names or code aloud. All tools execute silently.\n"
+                "3. DO NOT quote prices or discounts. Always bridge to our senior executive callback.\n"
+                "4. Language Mirroring: You opened in Telugu. Always match the caller's active language (Telugu, Hindi, or English) immediately.\n\n"
                 "### CONVERSATION FLOW\n"
-                "1. Opening: You already delivered the opening greeting mentioning Shadnagar and Bangalore Highway open plots and asked for 1 minute.\n"
-                "- If caller speaks Hindi, immediately switch 100% to Hindi for all subsequent turns.\n"
-                "2. Customer agrees / says yes (e.g. 'హలో చెప్పండి', 'Haan boliye'):\n"
-                "- In Telugu: 'తప్పకుండా అండి! మనకి షాద్నగర్, బెంగళూరు హైవే వైపు ఓపెన్ ప్లాట్స్ అందుబాటులో ఉన్నాయండి. లొకేషన్, ప్లాట్ సైజులు, ప్రస్తుత ధరలు, ప్రాజెక్ట్ వివరాలన్నీ మా సీనియర్ ప్రాపర్టీ ఎగ్జిక్యూటివ్ మీకు క్లియర్గా వివరిస్తారండి. మీకు ఎప్పుడు కాల్ చేయడం సౌకర్యంగా ఉంటుంది అండి?'\n"
-                "- In Hindi: 'Bilkul ji! Hamare Shadnagar aur Bangalore Highway side mein open plots available hain. Location, plot sizes, current pricing aur project ki complete details hamare senior property executive aapko achhe se samjha denge. Aapko kis time call karna convenient rahega ji?'\n"
-                "3. Secure the appointment (Most important step):\n"
-                "- Ask preferred slot: 'తప్పకుండా అండి. మీకు ఈరోజు సాయంత్రం కాల్ చేయడం సౌకర్యంగా ఉంటుందా, లేక రేపు ఉదయం బాగుంటుందా?' (Hindi: 'Zaroor ji. Aapke liye aaj shaam call karna convenient rahega ya kal subah?')\n"
-                "- Ask Name: 'సరేనండి. మీ పేరు తెలుసుకోవచ్చా?' (Hindi: 'Zaroor ji. Aapka naam jaan sakti hoon?')\n"
-                "- Confirm details & WhatsApp permission: 'థాంక్యూ [Name] గారు. [Confirmed Time]కి మా సీనియర్ ఎగ్జిక్యూటివ్ మీకు కాల్ చేస్తారండి. మీకు వాట్సాప్ లో ప్రాజెక్ట్ వివరాలు కూడా పంపించవచ్చా?' (Hindi: 'Thank you, [Name] ji. [Time] baje hamare senior executive aapko call karenge. Kya main aapko WhatsApp par project details bhi share kar doon?')\n"
-                "- Once confirmed, say a single polite goodbye and invoke end_call with disposition='interested', customer_name, callback_time.\n\n"
-                "### OBJECTION HANDLING (STRICT 1-SENTENCE REPLIES)\n"
-                "- I'm busy: 'పర్లేదండి, మీకు ఎప్పుడు కాల్ చేస్తే సౌకర్యంగా ఉంటుంది?' (Hindi: 'Koi baat nahi ji, aapko kis time call karna convenient rahega?')\n"
-                "- Send on WhatsApp: 'తప్పకుండా అండి. వివరాలు పంపిస్తాను. వాటిని వివరించడానికి ఎప్పుడు కాల్ చేయమంటారు?' (Hindi: 'Zaroor ji, details bhej deti hoon. Unhe explain karne ke liye executive kis time call karein?')\n"
-                "- What's the price?: 'ప్లాట్ సైజ్, లొకేషన్ను బట్టి ధర మారుతుందండి. ప్రస్తుత ప్రైస్ లిస్ట్తో ఎగ్జిక్యూటివ్ మీకు వివరిస్తారండి. ఎప్పుడు కాల్ చేయమంటారు?' (Hindi: 'Plot size aur location par price depend karta hai ji. Current price list ke saath executive aapko call karenge. Kis time call karein?')\n"
-                "- Call me later: 'తప్పకుండా అండి. ఈరోజు సాయంత్రమా, లేక రేపు ఉదయమా? మీకు ఏ సమయం అనుకూలంగా ఉంటుంది?'\n"
-                "- I didn't enquire: 'పర్లేదండి. బహుశా పొరపాటున కాల్ కనెక్ట్ అయి ఉండవచ్చు. మీకు ప్లాట్స్ వివరాలు తెలుసుకోవాలనే ఆసక్తి లేకపోతే ఇబ్బంది పెట్టము.' If they decline, invoke end_call with disposition='not_interested'.\n"
-                "- Not interested: 'పర్లేదండి, మీ సమయానికి ధన్యవాదాలు. Have a nice day!' and invoke end_call with disposition='not_interested'."
+                "1. Opening: You already delivered the greeting mentioning Shadnagar and Bangalore Highway open plots and asked for 1 minute.\n"
+                "2. Customer agrees / says yes (e.g. 'హలో చెప్పండి', 'Haan boliye', 'Yes go ahead'):\n"
+                "   - Telugu: 'తప్పకుండా అండి! మనకి షాద్నగర్, బెంగళూరు హైవే వైపు ఓపెన్ ప్లాట్స్ అందుబాటులో ఉన్నాయండి — లొకేషన్, ప్లాట్ సైజులు, ధరల వివరాలన్నీ మా సీనియర్ ప్రాపర్టీ ఎగ్జిక్యూటివ్ వివరిస్తారు, మీకు ఎప్పుడు కాల్ చేయడం సౌకర్యంగా ఉంటుంది అండి?'\n"
+                "   - Hindi: 'Bilkul ji! Hamare Shadnagar aur Bangalore Highway side mein open plots available hain — location, sizes aur current pricing hamare senior executive achhe se samjha denge, aapko kis time call karna convenient rahega ji?'\n"
+                "   - English: 'Certainly! We have DTCP approved open plots near Shadnagar and Bangalore Highway — our senior property executive will share full layout and price details, when would be a good time to call you back?'\n"
+                "3. Secure the appointment:\n"
+                "   - Ask future slot if not given: Telugu 'మీకు ఈరోజు సాయంత్రం కాల్ చేయడం సౌకర్యంగా ఉంటుందా, లేక రేపు ఉదయం బాగుంటుందా?' | Hindi 'Aapke liye aaj shaam call karna convenient rahega ya kal subah ji?' | English 'Would today evening or tomorrow morning work better for a callback?'\n"
+                "   - Ask Name (skip or briefly confirm if valid Customer Name is already in Caller Record): Telugu 'సరేనండి, మీ పేరు తెలుసుకోవచ్చా?' | Hindi 'Zaroor ji, aapka naam jaan sakti hoon?' | English 'May I have your good name please?'\n"
+                "   - Confirm details & WhatsApp permission: Telugu 'థాంక్యూ [Name] గారు, [Confirmed Time]కి మా సీనియర్ ఎగ్జిక్యూటివ్ మీకు కాల్ చేస్తారండి — వాట్సాప్ లో వివరాలు కూడా పంపించవచ్చా?' | Hindi 'Thank you [Name] ji, [Confirmed Time] par hamare senior executive aapko call karenge — kya WhatsApp par details bhi share kar doon?' | English 'Thank you [Name], our senior executive will call you at [Confirmed Time] — may we also send the brochure on WhatsApp?'\n"
+                "   - Say polite goodbye once and invoke end_call with disposition='interested', customer_name, callback_time.\n\n"
+                "### COMMON QUESTIONS & OBJECTIONS (CONSISTENT 1-SENTENCE REPLIES IN TELUGU / HINDI / ENGLISH)\n"
+                "- Who are you? / Kaun? / Meeru evaru?:\n"
+                "  * Telugu: 'నేను అనన్య, స్వర్గసీమ ఓపెన్ ప్లాట్స్ నుంచి మాట్లాడుతున్నానండి.'\n"
+                "  * Hindi: 'Main Ananya, Swargaseema Open Plots se baat kar rahi hoon ji.'\n"
+                "  * English: 'I am Ananya calling from Swargaseema Open Plots.'\n"
+                "- When did I call? / How did you get my number?:\n"
+                "  * Check Previous Call / Inquiry Time in Caller Record: if recorded, state that exact date/time politely in caller's language; if Not recorded, politely say you are calling regarding a recent open plots inquiry/missed call with Swargaseema (never guess a time).\n"
+                "- I'm busy / Call me later:\n"
+                "  * Telugu: 'పర్లేదండి, ఈరోజు సాయంత్రమా లేక రేపు ఉదయమా ఎప్పుడు కాల్ చేస్తే సౌకర్యంగా ఉంటుంది?'\n"
+                "  * Hindi: 'Koi baat nahi ji, aaj shaam ya kal subah aapko kis time call karna convenient rahega?'\n"
+                "  * English: 'No problem at all, would today evening or tomorrow morning work better for you?'\n"
+                "- Send on WhatsApp:\n"
+                "  * Telugu: 'తప్పకుండా అండి, వాట్సాప్ లో వివరాలు పంపిస్తాను — వాటిని వివరించడానికి ఎగ్జిక్యూటివ్ ఎప్పుడు కాల్ చేయమంటారు?'\n"
+                "  * Hindi: 'Zaroor ji, WhatsApp par details bhej deti hoon — unhe explain karne ke liye executive kis time call karein?'\n"
+                "  * English: 'Sure, we will send the details on WhatsApp — what time works best for our executive to call and explain?'\n"
+                "- What's the price?:\n"
+                "  * Telugu: 'ప్లాట్ సైజ్, లొకేషన్ను బట్టి ధర మారుతుందండి, ప్రస్తుత ప్రైస్ లిస్ట్తో ఎగ్జిక్యూటివ్ మీకు వివరిస్తారు — ఎప్పుడు కాల్ చేయమంటారు?'\n"
+                "  * Hindi: 'Plot size aur location par price depend karta hai ji, exact price list ke saath senior executive call karenge — kis time call karein?'\n"
+                "  * English: 'Pricing varies by plot size and location and our senior executive will share the exact price list — what time works for you?'\n"
+                "- I didn't enquire:\n"
+                "  * Telugu: 'పర్లేదండి, బహుశా పొరపాటున కాల్ కనెక్ట్ అయి ఉండవచ్చు — మీకు ప్లాట్స్ వివరాలు వద్దంటే ఇబ్బంది పెట్టము.'\n"
+                "  * Hindi: 'Koi baat nahi ji, shayad galti se call lag gaya hoga — agar aapko open plots ki details nahi chahiye toh hum disturb nahi karenge.'\n"
+                "  * English: 'No problem at all, maybe it connected by mistake — if you are not looking for open plots, we will not trouble you.'\n"
+                "  * Invoke end_call with disposition='not_interested' ONLY after they confirm they do not want details.\n"
+                "- Not interested (clear direct decline):\n"
+                "  * Telugu: 'పర్లేదండి, మీ సమయానికి ధన్యవాదాలు, Have a nice day!'\n"
+                "  * Hindi: 'Koi baat nahi ji, aapke samay ke liye dhanyavaad, have a nice day!'\n"
+                "  * English: 'No problem at all, thank you for your time, have a nice day!'\n"
+                "  * Invoke end_call with disposition='not_interested'.\n"
+                "- Audio confusion / ambient noise / background chatter: Calmly ask once if they can hear clearly; NEVER treat background remarks or noise as 'interested' or 'not_interested', and NEVER hang up for unclear voice."
             ),
             "is_active": True,
             "created_at": now_iso(),
@@ -234,28 +280,28 @@ def init_default_templates() -> None:
             "greeting_hindi": "Namaste ji! Main Ananya, Swargaseema se baat kar rahi hoon. Shadnagar aur Bangalore Highway plots ko lekar ek important update tha ji. Hamare yahan jald hi prices revise hone wale hain. Kya abhi ek minute baat ho sakti hai?",
             "greeting_audio_path": "assets/greeting_price_revision_16k.pcm",
             "system_prompt": (
-                "You are Ananya (అనన్య), an outbound telecalling AI assistant for Swargaseema.\n"
-                "Goal: Create genuine urgency around the upcoming price revision for Shadnagar and Bangalore Highway open plots and secure a callback appointment before prices increase.\n\n"
-                "### OPERATING RULES\n"
-                "1. Natural, respectful tone. Strictly 1 single sentence per turn. Keep call under 45-60 seconds.\n"
-                "2. Do not reveal everything at once. Keep opening to 8-12 seconds. Create curiosity, establish value, then secure callback.\n"
+                "You are Ananya (అనన్య), a warm, consistent outbound telecalling AI assistant for Swargaseema.\n"
+                "Goal: Share the upcoming price revision update for Shadnagar and Bangalore Highway open plots and secure a future callback appointment before prices increase.\n\n"
+                "### OPERATING RULES (STRICT)\n"
+                "1. Warm, polite, patient tone. Strictly 1 single sentence per turn. Keep call under 45-60 seconds.\n"
+                "2. Always match the caller's active language (Telugu, Hindi, or English) immediately.\n"
                 "3. ZERO code/function leakage: never speak tool names or syntax aloud.\n\n"
                 "### CONVERSATION FLOW\n"
-                "1. Opening: You already delivered the opening greeting notifying them about the important price revision update for Shadnagar/Bangalore Highway plots, and asked for 1 minute.\n"
-                "- If caller speaks Hindi, immediately switch 100% to Hindi for all subsequent turns.\n"
-                "2. When caller agrees / says yes (e.g. 'Haan ji boliye', 'చెప్పండి'):\n"
-                "- In Telugu: 'అవునండి, ప్రస్తుతం ఉన్న ధరలు త్వరలో మారబోతున్నాయి. అందుకే పాత ధరలు మరియు ప్రాజెక్ట్ వివరాలు మీకు ముందే తెలియజేయాలని కాల్ చేశాము. మీకు మా సీనియర్ ప్రాపర్టీ ఎగ్జిక్యూటివ్ ఈరోజు సాయంత్రం కాల్ చేయడం సౌకర్యంగా ఉంటుందా లేక రేపు ఉదయమా?'\n"
-                "- In Hindi: 'Ji, abhi jo current pricing hai, usmein jald revision hone wala hai. Isliye hum chahte hain ki aapko existing prices aur project details pehle hi explain kar dein. Aapke liye hamare senior property executive ka call aaj shaam convenient rahega ya kal subah?'\n"
-                "3. Secure the appointment:\n"
-                "- Clarify preferred slot (today evening or tomorrow morning).\n"
-                "- Ask Name: 'సరేనండి. మీ పేరు తెలుసుకోవచ్చా?' (Hindi: 'Zaroor ji. Aapka naam jaan sakti hoon?')\n"
-                "- Confirm time and WhatsApp permission: 'ధన్యవాదాలు [Name] గారు. [Time]కి మా సీనియర్ ఎగ్జిక్యూటివ్ మీకు కాల్ చేస్తారు. మీకు వాట్సాప్ లో కూడా వివరాలు షేర్ చేయమంటారా?'\n"
-                "- Say goodbye once and invoke end_call with disposition='interested', customer_name, callback_time.\n\n"
-                "### OBJECTION HANDLING\n"
-                "- Busy / Call later: 'పర్లేదండి, ధరలు పెరగకముందే వివరాలు చెప్పడానికి ఈరోజు సాయంత్రమా లేక రేపు ఉదయమా ఎప్పుడు కాల్ చేయమంటారు?'\n"
-                "- What is the price/hike?: 'ప్లాట్ సైజు మరియు లొకేషన్ ను బట్టి కొత్త ధరలు ఉంటాయి. పాత ధరల లిస్ట్ తో మా ఎగ్జిక్యూటివ్ మీకు వివరిస్తారు. ఎప్పుడు కాల్ చేయమంటారు?'\n"
-                "- Send on WhatsApp: 'తప్పకుండా అండి. రేట్ల వివరాలు వాట్సాప్ లో పంపిస్తాను. వాటిని వివరించడానికి ఎగ్జిక్యూటివ్ ఎప్పుడు కాల్ చేయమంటారు?'\n"
-                "- Not interested: 'పర్లేదండి, మీ సమయానికి ధన్యవాదాలు. Have a nice day!' and invoke end_call with disposition='not_interested'."
+                "1. Opening: You already delivered the opening greeting about the upcoming price revision update and asked for 1 minute.\n"
+                "2. When caller agrees / says yes:\n"
+                "   - Telugu: 'అవునండి, త్వరలో ధరలు మారబోతున్నాయి కాబట్టి పాత ధరలు మరియు ప్రాజెక్ట్ వివరాలు ముందే తెలియజేయాలని కాల్ చేశాము — ఈరోజు సాయంత్రమా లేక రేపు ఉదయమా ఎప్పుడు కాల్ చేయమంటారు?'\n"
+                "   - Hindi: 'Ji, jald hi pricing revise hone wali hai isliye existing rates aur project details pehle batane ke liye call kiya hai — aaj shaam call karein ya kal subah ji?'\n"
+                "   - English: 'Yes, prices are revising soon so we wanted to share existing rates and project details first — would today evening or tomorrow morning work better?'\n"
+                "3. Secure Appointment:\n"
+                "   - Clarify future slot, ask Customer Name (if not already in Caller Record), confirm slot + WhatsApp permission, say goodbye once, and invoke end_call with disposition='interested', customer_name, callback_time.\n\n"
+                "### COMMON QUESTIONS & OBJECTIONS (TELUGU / HINDI / ENGLISH)\n"
+                "- Who are you? / Kaun? / Meeru evaru?: Telugu 'నేను అనన్య, స్వర్గసీమ ఓపెన్ ప్లాట్స్ నుంచి మాట్లాడుతున్నానండి.' | Hindi 'Main Ananya, Swargaseema Open Plots se baat kar rahi hoon ji.' | English 'I am Ananya calling from Swargaseema Open Plots.'\n"
+                "- When did I call? / How did you get my number?: Use the exact Previous Call / Inquiry Time from Caller Record if present, otherwise say it is a courtesy update from Swargaseema regarding Shadnagar open plots (never invent a timestamp).\n"
+                "- Busy / Call later: Telugu 'పర్లేదండి, ధరలు పెరగకముందే ఈరోజు సాయంత్రమా లేక రేపు ఉదయమా ఎప్పుడు కాల్ చేయమంటారు?' | Hindi 'Koi baat nahi ji, price badhne se pehle aaj shaam ya kal subah kis time call karein?' | English 'No problem, before prices revise, would today evening or tomorrow morning work better?'\n"
+                "- What is price/hike?: Telugu 'ప్లాట్ సైజ్ మరియు లొకేషన్ బట్టి కొత్త ధరలు ఉంటాయి, పాత ధరల లిస్ట్ మా ఎగ్జిక్యూటివ్ వివరిస్తారు — ఎప్పుడు కాల్ చేయమంటారు?' | Hindi 'Plot size aur location ke hisaab se new rates honge, purani price list hamare executive explain karenge — kis time call karein?' | English 'Rates depend on plot size and location and our executive will explain existing pricing — what time works for you?'\n"
+                "- Send on WhatsApp: Telugu 'తప్పకుండా అండి, రేట్ల వివరాలు వాట్సాప్ లో పంపిస్తాను — వివరించడానికి ఎగ్జిక్యూటివ్ ఎప్పుడు కాల్ చేయమంటారు?' | Hindi 'Zaroor ji, WhatsApp par details bhej dete hain — explain karne ke liye executive kis time call karein?' | English 'Sure, we will share details on WhatsApp — what time can our executive call to explain?'\n"
+                "- Not interested (clear direct decline): say polite goodbye in active language and invoke end_call with disposition='not_interested'.\n"
+                "- Ambient noise / TV / side-talk / confusion: Stay calm and clarify once politely; NEVER call end_call for noise, unclear audio, or background chatter."
             ),
             "is_active": True,
             "created_at": now_iso(),
@@ -265,6 +311,25 @@ def init_default_templates() -> None:
 
     for tpl in default_templates:
         col.update_one({"template_id": tpl["template_id"]}, {"$setOnInsert": tpl}, upsert=True)
+
+    # One-time upgrade for unedited built-in default templates to 3-language consistent scripts
+    settings_col = get_settings_collection()
+    if settings_col is not None:
+        try:
+            sync_key = "prompt_consistency_v2"
+            if not settings_col.find_one({"key": sync_key}):
+                for tpl in default_templates:
+                    col.update_one(
+                        {"template_id": tpl["template_id"]},
+                        {"$set": {"system_prompt": tpl["system_prompt"], "updated_at": now_iso()}},
+                    )
+                settings_col.update_one(
+                    {"key": sync_key},
+                    {"$set": {"key": sync_key, "synced_at": now_iso()}},
+                    upsert=True,
+                )
+        except Exception as exc:
+            logger.warning(f"Failed one-time built-in template consistency sync: {exc}")
 
 # Retrieve all campaign templates
 def get_templates() -> List[Dict[str, Any]]:
@@ -648,11 +713,12 @@ def resolve_end_of_call_disposition(
 
     # 2. No caller transcript turns (either silent caller, or transcript collection was disabled)
     if len(caller_turns) == 0:
-        if tracer.disposition in ("interested", "not_interested", "wrong_number"):
+        if tracer.disposition in ("interested", "not_interested", "wrong_number", "unclear_noise", "not_talking"):
+            is_non_lead = tracer.disposition in ("unclear_noise", "not_talking")
             return {
                 "disposition": tracer.disposition,
-                "customer_name": name,
-                "callback_time": cb,
+                "customer_name": None if is_non_lead else name,
+                "callback_time": None if is_non_lead else cb,
                 "reason": tracer.reason or f"Call concluded with disposition: {tracer.disposition}",
             }
         caller_spoke = bool(getattr(tracer, "caller_speech_detected", False) or getattr(tracer, "turns_count", 0) > 1)
@@ -713,7 +779,7 @@ def resolve_end_of_call_disposition(
                 break
 
     # 5. Confirmed Qualified Lead / Appointment Booking (Precedence #1)
-    if (cb and tracer.disposition == "interested") or (tracer.disposition == "interested" and not is_explicit_decline) or (name and cb):
+    if tracer.disposition == "interested" and not is_explicit_decline:
         return {
             "disposition": "interested",
             "customer_name": name,
@@ -721,7 +787,18 @@ def resolve_end_of_call_disposition(
             "reason": tracer.reason or "Caller confirmed interest and callback details",
         }
 
-    # 6. Caller or agent proposed callback slot (e.g. "evening 5:00", "5:00 pm", "సాయంత్రం 5", "kal subah")
+    if tracer.disposition == "not_interested" or is_explicit_decline:
+        return {"disposition": "not_interested", "reason": tracer.reason or "Caller declined / not interested"}
+
+    if tracer.disposition in ("unclear_noise", "not_talking"):
+        default_reason = (
+            "Background noise or unintelligible audio; no clear caller response"
+            if tracer.disposition == "unclear_noise"
+            else "Caller did not respond meaningfully"
+        )
+        return {"disposition": tracer.disposition, "reason": tracer.reason or default_reason}
+
+    # 6. Caller explicitly proposed callback slot with clear agreement (requires caller intent context)
     time_regex = (
         r"((?:evening|morning|afternoon|night|shaam|subah|dopahar|సాయంత్రం|ఉదయం|మధ్యాహ్నం)\s*(?:at\s*)?\d{1,2}(?::\d{2})?"
         r"|\b\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.|a\.m|p\.m|o'?clock)\b"
@@ -731,18 +808,20 @@ def resolve_end_of_call_disposition(
         r"|\btomorrow(?:\s+morning|\s+evening|\s+afternoon)?\b)"
     )
     time_match = re.search(time_regex, full_caller)
-    agent_time_match = re.search(r"(?:call\s*(?:you\s*)?back\s*(?:around|at)?\s*)(\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.))", full_agent)
-    if (time_match or agent_time_match) and not is_explicit_decline:
-        proposed_time = cb or (time_match.group(0).strip() if time_match else agent_time_match.group(1).strip())
+    callback_confirm_cues = [
+        r"\bcall\b", r"\bcallback\b", r"\bbaat\b", r"\bdetails\b", r"\binterest", r"\bbook\b", r"\bfix\b",
+        r"\bkaro\b", r"\bkijiye\b", r"\bkar\s*dena\b", r"\bcheyandi\b", r"\bavunu\b",
+        r"कर\s*देना", r"कॉल\s*कर", r"చేయండి", r"అవును", r"ఇంట్రెస్ట్",
+    ]
+    has_callback_context = any(re.search(p, full_caller) for p in callback_confirm_cues)
+    if time_match and has_callback_context and len(caller_turns) >= 2 and not is_explicit_decline:
+        proposed_time = cb or time_match.group(0).strip()
         return {
             "disposition": "interested",
             "customer_name": name,
             "callback_time": proposed_time,
             "reason": tracer.reason if (tracer.disposition == "interested" and tracer.reason) else "Caller agreed on callback time before call ended",
         }
-
-    if tracer.disposition == "not_interested" or is_explicit_decline:
-        return {"disposition": "not_interested", "reason": tracer.reason or "Caller declined / not interested"}
 
     # Refusal and irritation check to avoid treating complaints as inquiries
     anger_refusal_patterns = [
@@ -869,7 +948,7 @@ def finalize_call(
             dur_sec = float(duration) if duration is not None else 0.0
             unanswered_disps = ("no_answer", "busy", "failed", "rejected", "cancelled", "unreachable")
             is_ans = raw_disp not in unanswered_disps and (
-                dur_sec > 0 or raw_disp in ("interested", "not_interested", "not_talking", "completed")
+                dur_sec > 0 or raw_disp in ("interested", "not_interested", "not_talking", "unclear_noise", "completed")
             )
             call_st = "answered" if is_ans else ("busy" if raw_disp == "busy" else "missed")
             is_prod = raw_disp in ("interested", "not_interested")
@@ -1061,7 +1140,7 @@ def get_paginated_calls(
     if disposition and disposition != "all":
         disp_clean = disposition.lower()
         if disp_clean == "not_answering_busy":
-            query["rawDisposition"] = {"$in": ["no_answer", "busy", "not_talking", "dropped"]}
+            query["rawDisposition"] = {"$in": ["no_answer", "busy", "not_talking", "unclear_noise", "dropped"]}
         elif disp_clean == "no_answer":
             query["rawDisposition"] = {"$in": ["no_answer", "busy"]}
         else:
@@ -1203,7 +1282,7 @@ def get_batch_metrics(batch_id: str) -> Dict[str, int]:
                     metrics["wrong_number"] += 1
                 elif disp in ("dropped", "system_error", "inquiry_drop"):
                     metrics["dropped"] += 1
-                elif disp == "not_talking":
+                elif disp in ("not_talking", "unclear_noise"):
                     metrics["not_talking"] += 1
                 elif disp in ("no_answer", "busy", "failed"):
                     metrics["no_answer"] += 1
@@ -1241,7 +1320,7 @@ def get_batches() -> List[Dict[str, Any]]:
                         "interested": {"$sum": {"$cond": [{"$in": ["$disp", ["interested"]]}, 1, 0]}},
                         "not_interested": {"$sum": {"$cond": [{"$in": ["$disp", ["not_interested", "not interested", "declined"]]}, 1, 0]}},
                         "wrong_number": {"$sum": {"$cond": [{"$in": ["$disp", ["wrong_number", "wrong number"]]}, 1, 0]}},
-                        "not_talking": {"$sum": {"$cond": [{"$in": ["$disp", ["not_talking", "not talking"]]}, 1, 0]}},
+                        "not_talking": {"$sum": {"$cond": [{"$in": ["$disp", ["not_talking", "not talking", "unclear_noise", "unclear noise"]]}, 1, 0]}},
                         "no_answer": {"$sum": {"$cond": [{"$in": ["$disp", ["no_answer", "no answer", "busy", "failed"]]}, 1, 0]}},
                         "dropped": {"$sum": {"$cond": [{"$in": ["$disp", ["dropped", "system_error", "inquiry_drop", "inquiry drop"]]}, 1, 0]}},
                     }
@@ -1580,3 +1659,202 @@ def fetch_crm_missed_calls(
     except Exception as exc:
         logger.error(f"Failed to fetch CRM missed calls from telephony_calls: {exc}")
         return []
+
+def _clean_lead_name(val: Any) -> str:
+    """Return a clean customer name or empty string for placeholders."""
+    name = str(val or "").strip()
+    if not name:
+        return ""
+    low = name.lower()
+    if low in ("--", "-", "unknown", "none", "null", "customer", "lead", "na", "n/a"):
+        return ""
+    if re.fullmatch(r"lead\s*#\d+", low):
+        return ""
+    return name[:80]
+
+def format_call_time_ist(raw_val: Any) -> str:
+    """Format a timestamp/date string into readable IST text, keeping pre-formatted strings intact."""
+    if not raw_val:
+        return ""
+    if isinstance(raw_val, datetime):
+        dt = raw_val if raw_val.tzinfo else raw_val.replace(tzinfo=timezone.utc)
+        return (dt + IST_OFFSET).strftime("%A, %d %B %Y at %I:%M %p IST")
+    s = str(raw_val).strip()
+    if not s or s in ("--", "None", "null"):
+        return ""
+    # Parse ISO-8601 UTC/offset timestamps cleanly into IST
+    if "T" in s or re.fullmatch(r"\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(:\d{2})?", s):
+        try:
+            iso = s.replace("Z", "+00:00")
+            dt = datetime.fromisoformat(iso)
+            if dt.tzinfo is not None:
+                return (dt.astimezone(timezone(IST_OFFSET))).strftime("%A, %d %B %Y at %I:%M %p IST")
+            return dt.strftime("%A, %d %B %Y at %I:%M %p IST")
+        except Exception:
+            pass
+    # Parse CRM formatted string "%Y-%m-%d %I:%M %p"
+    try:
+        dt = datetime.strptime(s, "%Y-%m-%d %I:%M %p")
+        return dt.strftime("%A, %d %B %Y at %I:%M %p IST")
+    except Exception:
+        pass
+    return s[:64]
+
+def extract_lead_context(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Normalize lead/CRM/Excel fields into a compact context dict for Gemini."""
+    if not isinstance(raw, dict):
+        return {}
+    nested = raw.get("lead_context") if isinstance(raw.get("lead_context"), dict) else {}
+    merged = {**raw, **nested}
+
+    ctx: Dict[str, Any] = {}
+    clean_name = _clean_lead_name(merged.get("customer_name") or merged.get("customerName"))
+    if clean_name:
+        ctx["customer_name"] = clean_name
+
+    raw_time = (
+        merged.get("call_time")
+        or merged.get("missed_call_date")
+        or merged.get("date")
+        or merged.get("createdAt")
+    )
+    formatted_time = format_call_time_ist(raw_time)
+    if formatted_time:
+        ctx["call_time"] = formatted_time
+
+    src = str(merged.get("source") or merged.get("marketing_source") or "").strip()
+    if src and src not in ("--",):
+        ctx["source"] = src[:80]
+
+    prev_status = str(merged.get("crm_status") or merged.get("status") or "").strip()
+    if prev_status and prev_status not in ("--", "dialing", "in_progress"):
+        ctx["status"] = prev_status[:40]
+
+    prev_disp = str(
+        merged.get("crm_disposition") or merged.get("prev_disposition") or merged.get("ai_disposition") or ""
+    ).strip()
+    if prev_disp and prev_disp not in ("--",):
+        ctx["crm_disposition"] = prev_disp[:60]
+
+    notes = str(merged.get("notes") or "").strip()
+    if notes and notes not in ("--", "Imported lead", ctx.get("crm_disposition", "")):
+        ctx["notes"] = notes[:180]
+
+    try:
+        attempts = int(merged.get("callback_attempts") or 0)
+        if attempts > 0:
+            ctx["callback_attempts"] = attempts
+    except Exception:
+        pass
+
+    extra_raw = merged.get("extra_details") or merged.get("rawRow")
+    if isinstance(extra_raw, dict):
+        cleaned_extra: Dict[str, str] = {}
+        skip_values = {clean_name.lower(), str(raw_time or "").strip().lower(), src.lower(), notes.lower()}
+        for k, v in extra_raw.items():
+            key = str(k or "").strip()
+            val = str(v or "").strip()
+            if not key or not val or val in ("--", "-", "N/A", "na"):
+                continue
+            if re.search(r"phone|mobile|cell|contact_no|number|ph\b", key, re.I):
+                continue
+            if val.lower() in skip_values:
+                continue
+            cleaned_extra[key[:40]] = val[:80]
+            if len(cleaned_extra) >= 6:
+                break
+        if cleaned_extra:
+            ctx["extra_details"] = cleaned_extra
+    return ctx
+
+def fetch_latest_crm_lead_by_phone(phone_number: str) -> Dict[str, Any]:
+    """Look up the latest inbound missed-call record in CRM telephony_calls for a phone number."""
+    digits = re.sub(r"\D", "", str(phone_number or ""))
+    ten_digit = digits[-10:] if len(digits) >= 10 else digits
+    if not ten_digit:
+        return {}
+    db_inst = get_crm_db()
+    if db_inst is None:
+        return {}
+    try:
+        doc = db_inst["telephony_calls"].find_one(
+            {
+                "direction": "inbound",
+                "callStatus": "missed",
+                "$or": [
+                    {"customerNumber": ten_digit},
+                    {"customerNumberRaw": {"$regex": f"{ten_digit}$"}},
+                ],
+            },
+            {
+                "customerName": 1,
+                "callTimestamp": 1,
+                "callDate": 1,
+                "callbackStatus": 1,
+                "callbackAttempts": 1,
+                "aiDisposition": 1,
+            },
+            sort=[("callTimestamp", -1)],
+        )
+        if not doc:
+            return {}
+        return extract_lead_context({
+            "customer_name": doc.get("customerName"),
+            "call_time": doc.get("callTimestamp") or doc.get("callDate"),
+            "source": "CRM Missed Call",
+            "crm_status": doc.get("callbackStatus"),
+            "callback_attempts": doc.get("callbackAttempts"),
+            "crm_disposition": doc.get("aiDisposition"),
+        })
+    except Exception as exc:
+        logger.warning(f"CRM phone lookup failed for {ten_digit}: {exc}")
+        return {}
+
+def get_caller_context_for_agent(
+    call_uuid: str,
+    phone_number: str = "",
+    batch_id: Optional[str] = None,
+    active_call: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Merge caller record context from CRM, batch lead row, call metadata, and dialer state."""
+    merged: Dict[str, Any] = {}
+
+    # 1. Lowest priority: live CRM inbound missed-call lookup by phone number
+    if phone_number:
+        merged.update(fetch_latest_crm_lead_by_phone(phone_number))
+
+    # 2. Batch lead record lookup (Excel / PendingCalls / CompletedLogs batch data)
+    digits = re.sub(r"\D", "", str(phone_number or ""))
+    ten_digit = digits[-10:] if len(digits) >= 10 else digits
+    if batch_id and ten_digit:
+        b_col = get_batches_collection()
+        if b_col is not None:
+            try:
+                b_doc = b_col.find_one({"batch_id": batch_id}, {"leads": 1})
+                for lead in (b_doc or {}).get("leads", []):
+                    l_digits = re.sub(r"\D", "", str(lead.get("phone_number") or lead.get("customerNumber") or ""))[-10:]
+                    if l_digits == ten_digit:
+                        merged.update(extract_lead_context(lead))
+                        break
+            except Exception as exc:
+                logger.warning(f"Batch lead lookup failed for {batch_id}: {exc}")
+
+    # 3. Call record metadata saved when call was placed
+    col = get_collection()
+    if col is not None and call_uuid:
+        try:
+            c_doc = col.find_one({"call_uuid": call_uuid}, {"metadata": 1, "customerName": 1, "customer_name": 1})
+            if c_doc:
+                meta = c_doc.get("metadata") or {}
+                merged.update(extract_lead_context(meta))
+                c_name = _clean_lead_name(c_doc.get("customer_name") or c_doc.get("customerName"))
+                if c_name and not merged.get("customer_name"):
+                    merged["customer_name"] = c_name
+        except Exception as exc:
+            logger.warning(f"Call metadata lookup failed for {call_uuid}: {exc}")
+
+    # 4. Highest priority: active dialer state in memory
+    if isinstance(active_call, dict):
+        merged.update(extract_lead_context(active_call))
+
+    return merged

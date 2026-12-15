@@ -383,7 +383,7 @@ export default function App() {
     }
   };
 
-  const handleTriggerManualDial = async (phone, contactName = '') => {
+  const handleTriggerManualDial = async (phone, contactName = '', leadDetails = null) => {
     if (!phone || isDialingRef.current || isDialingManual || (campaignData.active_calls && campaignData.active_calls.length > 0)) {
       return;
     }
@@ -401,7 +401,9 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           to: phone,
+          customer_name: contactName,
           contact_name: contactName,
+          lead_context: leadDetails || {},
           template_id: selectedTemplateId,
         }),
       });
