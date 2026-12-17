@@ -596,7 +596,15 @@ export default function BatchesTab({
                   ...prev,
                   calls: prev.calls.map((item) =>
                     item.call_uuid === uuid
-                      ? { ...item, manual_transcripts: turns, has_manual_transcript: true, turns }
+                      ? {
+                          ...item,
+                          manual_transcripts: turns,
+                          has_manual_transcript: true,
+                          turns,
+                          ...(data.customer_name
+                            ? { customer_name: data.customer_name, customerName: data.customer_name }
+                            : {}),
+                        }
                       : item
                   ),
                 };
@@ -648,11 +656,10 @@ export default function BatchesTab({
         const leads = selectedBatchCalls
           .map((c) => {
             const num = c.phone_number || (c.events || []).find((e) => e.to || e.params?.To)?.to || '';
-            const name = c.customer_name || c.contact_name || '';
             const disp = c.disposition || 'retry';
             return {
               phone_number: num,
-              customer_name: name,
+              customer_name: '',
               source: `Batch Retry (${b.name || b.batch_id || 'Batch'})`,
               metadata: {
                 batch_origin: b.batch_id,

@@ -72,13 +72,12 @@ class OutboundDialer:
 
     # Queue a list of leads for outbound calling
     def _build_queue_entry(self, lead: Dict[str, Any], batch_id: str) -> Dict[str, Any]:
-        """Build a normalized dialer queue entry preserving CRM/Excel lead context."""
+        """Build a normalized dialer queue entry preserving non-name lead context (never pre-fill Excel/CRM names)."""
         lead_ctx = db.extract_lead_context(lead)
-        clean_name = lead_ctx.get("customer_name") or lead.get("customer_name") or lead.get("customerName", "")
         return {
             "id": lead.get("id") or str(time.time()),
             "phone_number": lead.get("phone_number") or lead.get("customerNumber"),
-            "customer_name": clean_name,
+            "customer_name": "",
             "source": lead_ctx.get("source") or lead.get("source") or lead.get("marketing_source", ""),
             "lead_context": lead_ctx,
             "batch_id": batch_id,
@@ -233,7 +232,7 @@ class OutboundDialer:
                     leads_to_queue.append({
                         "id": str(time.time()),
                         "phone_number": num,
-                        "customer_name": c.get("customer_name") or "",
+                        "customer_name": "",
                         "source": f"Re-run of {batch_id}",
                         "call_time": c.get("started") or c.get("callTimestamp") or c.get("created_at") or "",
                         "crm_disposition": disp or "",

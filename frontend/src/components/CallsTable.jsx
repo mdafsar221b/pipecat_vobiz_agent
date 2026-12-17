@@ -93,14 +93,17 @@ export default function CallsTable({
         throw new Error(data.error || `HTTP ${res.status}`);
       }
       const turns = Array.isArray(data.turns) ? data.turns : [];
+      const namePatch = data.customer_name
+        ? { customer_name: data.customer_name, customerName: data.customer_name }
+        : {};
       if (language === 'english') {
         setEnglishOverrides((prev) => ({ ...prev, [uuid]: turns }));
         setInspectingCall((prev) =>
           prev && (prev.call_uuid === uuid || prev.callId === uuid)
-            ? { ...prev, manual_transcripts_en: turns, english_turns: turns, has_english_transcript: true }
+            ? { ...prev, manual_transcripts_en: turns, english_turns: turns, has_english_transcript: true, ...namePatch }
             : prev
         );
-        onCallUpdated?.(uuid, { has_english_transcript: true, english_turns: turns, manual_transcripts_en: turns });
+        onCallUpdated?.(uuid, { has_english_transcript: true, english_turns: turns, manual_transcripts_en: turns, ...namePatch });
       } else {
         setTranscriptOverrides((prev) => ({ ...prev, [uuid]: turns }));
         if (force) {
@@ -117,11 +120,12 @@ export default function CallsTable({
                 manual_transcripts: turns,
                 has_manual_transcript: true,
                 turns,
+                ...namePatch,
                 ...(force ? { manual_transcripts_en: [], english_turns: [], has_english_transcript: false } : {}),
               }
             : prev
         );
-        onCallUpdated?.(uuid, { has_manual_transcript: true, manual_transcripts: turns, turns });
+        onCallUpdated?.(uuid, { has_manual_transcript: true, manual_transcripts: turns, turns, ...namePatch });
       }
     } catch (err) {
       setTranscribeError(err.message || 'Failed to transcribe call audio');

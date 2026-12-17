@@ -686,6 +686,7 @@ async def transcribe_call_audio(call_uuid: str, request: Request):
 
     if language == "english":
         if cached_en and not force:
+            synced_name = db.sync_spoken_name_from_transcript(call_uuid, cached_en)
             return {
                 "ok": True,
                 "call_uuid": call_uuid,
@@ -693,6 +694,7 @@ async def transcribe_call_audio(call_uuid: str, request: Request):
                 "turns": cached_en,
                 "cached": True,
                 "has_english_transcript": True,
+                **({"customer_name": synced_name} if synced_name else {}),
             }
 
         source_turns = cached_orig or (live_turns if db.is_transcript_enabled() else [])
@@ -700,6 +702,7 @@ async def transcribe_call_audio(call_uuid: str, request: Request):
             try:
                 en_turns = await translate_turns_to_english_with_gemini(source_turns)
                 db.save_manual_transcript(call_uuid, en_turns, language="english")
+                synced_name = db.sync_spoken_name_from_transcript(call_uuid, en_turns)
                 return {
                     "ok": True,
                     "call_uuid": call_uuid,
@@ -707,6 +710,7 @@ async def transcribe_call_audio(call_uuid: str, request: Request):
                     "turns": en_turns,
                     "cached": False,
                     "has_english_transcript": True,
+                    **({"customer_name": synced_name} if synced_name else {}),
                 }
             except Exception as exc:
                 logger.error(f"On-demand English translation failed for {call_uuid}: {exc}")
@@ -718,6 +722,7 @@ async def transcribe_call_audio(call_uuid: str, request: Request):
         try:
             en_turns = await transcribe_audio_bytes_with_gemini(audio_bytes, media_type or "audio/mpeg", target_language="english")
             db.save_manual_transcript(call_uuid, en_turns, language="english")
+            synced_name = db.sync_spoken_name_from_transcript(call_uuid, en_turns)
             return {
                 "ok": True,
                 "call_uuid": call_uuid,
@@ -725,12 +730,16 @@ async def transcribe_call_audio(call_uuid: str, request: Request):
                 "turns": en_turns,
                 "cached": False,
                 "has_english_transcript": True,
+                **({"customer_name": synced_name} if synced_name else {}),
             }
         except Exception as exc:
             logger.error(f"On-demand English transcription failed for {call_uuid}: {exc}")
             return JSONResponse(status_code=500, content={"ok": False, "error": f"Transcription failed: {exc}"})
 
     if cached_orig and not force:
+        synced_name = db.sync_spoken_name_from_transcript(call_uuid, cached_orig)
+        if not synced_name and cached_en:
+            synced_name = db.sync_spoken_name_from_transcript(call_uuid, cached_en)
         return {
             "ok": True,
             "call_uuid": call_uuid,
@@ -738,6 +747,7 @@ async def transcribe_call_audio(call_uuid: str, request: Request):
             "turns": cached_orig,
             "cached": True,
             "has_manual_transcript": True,
+            **({"customer_name": synced_name} if synced_name else {}),
         }
 
     audio_bytes, media_type, err_msg, status_code = await fetch_call_recording_bytes(call_uuid)
@@ -747,6 +757,7 @@ async def transcribe_call_audio(call_uuid: str, request: Request):
     try:
         turns = await transcribe_audio_bytes_with_gemini(audio_bytes, media_type or "audio/mpeg", target_language="original")
         db.save_manual_transcript(call_uuid, turns, language="original", clear_english=force)
+        synced_name = db.sync_spoken_name_from_transcript(call_uuid, turns)
         return {
             "ok": True,
             "call_uuid": call_uuid,
@@ -754,6 +765,7 @@ async def transcribe_call_audio(call_uuid: str, request: Request):
             "turns": turns,
             "cached": False,
             "has_manual_transcript": True,
+            **({"customer_name": synced_name} if synced_name else {}),
         }
     except Exception as exc:
         logger.error(f"On-demand audio transcription failed for {call_uuid}: {exc}")
@@ -808,7 +820,10 @@ async def update_call_record(call_uuid: str, request: Request):
     if "callback_time" in payload and payload["callback_time"] is not None:
         updates["callback_time"] = str(payload["callback_time"]).strip()
     if "customer_name" in payload and payload["customer_name"] is not None:
-        updates["customer_name"] = str(payload["customer_name"]).strip()
+        clean_manual = str(payload["customer_name"]).strip()
+        updates["customer_name"] = clean_manual
+        updates["customerName"] = clean_manual
+        updates["manual_name_edited"] = True
     if not updates:
         return JSONResponse(status_code=400, content={"ok": False, "error": "No update fields provided"})
     db.update_call(call_uuid, updates)

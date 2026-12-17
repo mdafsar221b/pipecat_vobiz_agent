@@ -197,8 +197,8 @@ def init_default_templates() -> None:
                 "   - Hindi: 'Zaroor ji, WhatsApp par details bhej dete hain — callback ke liye kaunsa time sahi rahega?'\n"
                 "   - English: 'Sure, we can share details on WhatsApp — what time works best for a follow-up call?'\n"
                 "7. Secure Interested Callback:\n"
-                "   - Ask Customer Name (only if not already confirmed in Caller Record): Telugu 'మీ పేరు తెలుసుకోవచ్చా అండి?' | Hindi 'Aapka naam jaan sakti hoon ji?' | English 'May I know your name please?'\n"
-                "   - Confirm future upcoming slot (never 'Immediate'/'Now'), say goodbye once, and invoke end_call with disposition='interested', caller_confirmed_callback=true, customer_name, callback_time.\n"
+                "   - ALWAYS ask Customer Name directly on the call (NEVER take a name from Excel/batch metadata): Telugu 'మీ పేరు తెలుసుకోవచ్చా అండి?' | Hindi 'Aapka naam jaan sakti hoon ji?' | English 'May I know your name please?'\n"
+                "   - Capture the exact full spoken Indian name without clipping syllables (e.g. 'Madhavi' not 'Madri'), confirm future upcoming slot (never 'Immediate'/'Now'), say goodbye once, and invoke end_call with disposition='interested', caller_confirmed_callback=true, customer_name, callback_time.\n"
                 "8. Polite 1-Time Soft Check on First 'No' / 'Ledu' / 'Endu' / 'Enduku', and Clean Exit on 2nd 'No' or Strict Refusal:\n"
                 "   - On the FIRST brief 'No' / 'No madam' / 'Ledu' / 'Endu' / 'Enduku' ('Why?'), NEVER pitch 'Our senior executive will explain' or evening/morning callbacks. Apologize politely ONCE (Hindi in pure Hindi, no English) and ask if they want to know anything about Swargaseema, then WAIT:\n"
                 "     * Hindi: 'Pareshan karne ke liye maafi chahti hoon ji — kya aap Swargaseema ke baare mein kuch jaanna chahenge?'\n"
@@ -241,8 +241,8 @@ def init_default_templates() -> None:
                 "   - English: 'Certainly! We have DTCP approved open plots near Shadnagar and Bangalore Highway — our senior property executive can share complete layout and price details, would today evening or tomorrow morning work better?'\n"
                 "3. Secure the appointment (without repeating step 2):\n"
                 "   - If slot is still needed, ask briefly: Telugu 'ఈరోజు సాయంత్రమా లేక రేపు ఉదయమా ఏ సమయం బాగుంటుంది?' | Hindi 'Aaj shaam ya kal subah kis time call karein ji?' | English 'Which upcoming time slot works best for you?'\n"
-                "   - Ask Name (skip or briefly confirm if valid Customer Name is already in Caller Record): Telugu 'సరేనండి, మీ పేరు తెలుసుకోవచ్చా?' | Hindi 'Zaroor ji, aapka naam jaan sakti hoon?' | English 'May I have your good name please?'\n"
-                "   - Confirm details & WhatsApp permission: Telugu 'థాంక్యూ [Name] గారు, [Confirmed Time]కి కాల్ ఫికస్ చేస్తున్నానండి — వాట్సాప్ లో వివరాలు కూడా పంపించవచ్చా?' | Hindi 'Thank you [Name] ji, [Confirmed Time] par callback schedule kar diya hai — kya WhatsApp par details bhi share kar doon?' | English 'Thank you [Name], I have scheduled your callback for [Confirmed Time] — may we also send the brochure on WhatsApp?'\n"
+                "   - ALWAYS ask Name directly on the call (NEVER skip or copy any name from Excel/batch rows — that column may be an executive name): Telugu 'సరేనండి, మీ పేరు తెలుసుకోవచ్చా?' | Hindi 'Zaroor ji, aapka naam jaan sakti hoon?' | English 'May I have your good name please?'\n"
+                "   - Capture exact full spoken Indian name accurately (e.g. 'Madhavi' not 'Madri'), confirm details & WhatsApp permission: Telugu 'థాంక్యూ [Name] గారు, [Confirmed Time]కి కాల్ ఫికస్ చేస్తున్నానండి — వాట్సాప్ లో వివరాలు కూడా పంపించవచ్చా?' | Hindi 'Thank you [Name] ji, [Confirmed Time] par callback schedule kar diya hai — kya WhatsApp par details bhi share kar doon?' | English 'Thank you [Name], I have scheduled your callback for [Confirmed Time] — may we also send the brochure on WhatsApp?'\n"
                 "   - Wait for confirmation, say polite goodbye once, and invoke end_call with disposition='interested', caller_confirmed_callback=true, customer_name, callback_time.\n\n"
                 "### COMMON QUESTIONS & OBJECTIONS (CONSISTENT 1-SENTENCE REPLIES — NO REPETITIVE EXECUTIVE PITCH)\n"
                 "- Who are you? / Who built you? / AI or human?:\n"
@@ -292,7 +292,7 @@ def init_default_templates() -> None:
                 "   - Hindi: 'Ji, jald hi pricing revise hone wali hai isliye existing rates aur project details pehle batane ke liye call kiya hai — aaj shaam call karein ya kal subah ji?'\n"
                 "   - English: 'Yes, prices are revising soon so we wanted to share existing rates and project details first — would today evening or tomorrow morning work better?'\n"
                 "3. Secure Appointment:\n"
-                "   - Clarify upcoming future slot (never 'Immediate'/'Now'), ask Customer Name (if not already in Caller Record), confirm slot + WhatsApp permission, say goodbye once, and invoke end_call with disposition='interested', caller_confirmed_callback=true, customer_name, callback_time.\n\n"
+                "   - Clarify upcoming future slot (never 'Immediate'/'Now'), ALWAYS ask Customer Name directly on the call (never copy from Excel/records) and spell full spoken syllables cleanly (e.g. 'Madhavi' not 'Madri'), confirm slot + WhatsApp permission, say goodbye once, and invoke end_call with disposition='interested', caller_confirmed_callback=true, customer_name, callback_time.\n\n"
                 "### COMMON QUESTIONS & OBJECTIONS (TELUGU / HINDI / ENGLISH)\n"
                 "- Who are you? / Kaun? / Meeru evaru?: Telugu 'నేను అనన్య, స్వర్గసీమ ఓపెన్ ప్లాట్స్ నుంచి మాట్లాడుతున్నానండి.' | Hindi 'Main Ananya, Swargaseema Open Plots se baat kar rahi hoon ji.' | English 'I am Ananya calling from Swargaseema Open Plots.'\n"
                 "- When did I call? / How did you get my number?: Use the exact Previous Call / Inquiry Time from Caller Record if present, otherwise say it is a courtesy update from Swargaseema regarding Shadnagar open plots (never invent a timestamp).\n"
@@ -316,7 +316,7 @@ def init_default_templates() -> None:
     settings_col = get_settings_collection()
     if settings_col is not None:
         try:
-            sync_key = "prompt_consistency_v6"
+            sync_key = "prompt_consistency_v7"
             if not settings_col.find_one({"key": sync_key}):
                 for tpl in default_templates:
                     col.update_one(
@@ -737,7 +737,7 @@ def resolve_end_of_call_disposition(
     if hangup_cause in ("NO_ANSWER", "TIMEOUT", "CALL_REJECTED", "ORIGINATOR_CANCEL", "REJECTED") or (audio_out == 0 and audio_in == 0 and len(transcripts) == 0):
         return {"disposition": "no_answer", "reason": "Customer did not answer / carrier network issue"}
 
-    name = tracer.customer_name or (doc.get("customer_name") if doc else None) or (doc.get("metadata", {}).get("customer_name") if doc else None)
+    name = _clean_lead_name(tracer.customer_name or (doc.get("customer_name") if doc else None)) or None
     raw_cb = tracer.callback_time or (doc.get("callback_time") if doc else None)
     cb, _ = validate_callback_time_slot(raw_cb) if raw_cb else (None, None)
 
@@ -1129,6 +1129,16 @@ def get_call(call_uuid: str) -> Optional[Dict[str, Any]]:
                 doc["diagnostic"] = doc.get("diagnostic") or {}
                 doc["events"] = doc.get("events") or []
                 doc["audio_metrics"] = doc.get("audio_metrics") or {}
+                if not doc.get("manual_name_edited") and (english_turns or manual_turns):
+                    repaired_name = sync_spoken_name_from_transcript(call_uuid, english_turns or manual_turns)
+                    if repaired_name:
+                        doc["customer_name"] = repaired_name
+                        doc["customerName"] = repaired_name
+                clean_doc_name = _clean_lead_name(
+                    doc.get("customer_name") or doc.get("customerName") or (doc.get("callbackSchedule") or {}).get("customerName") or ""
+                )
+                doc["customer_name"] = clean_doc_name
+                doc["customerName"] = clean_doc_name
                 return doc
         except Exception as exc:
             logger.error(f"Failed to query call {call_uuid}: {exc}")
@@ -1260,9 +1270,9 @@ def get_paginated_calls(
             c["ended"] = c.get("ended_at", "")
             c["diagnostic"] = c.get("diagnostic") or {}
             c["audio_metrics"] = c.get("audio_metrics") or {}
-            # Fallback customer name from customerName or callbackSchedule
-            if not c.get("customer_name"):
-                c["customer_name"] = c.get("customerName") or (c.get("callbackSchedule") or {}).get("customerName") or ""
+            # Fallback customer name from customerName or callbackSchedule (strip placeholder/junk strings)
+            raw_disp_name = c.get("customer_name") or c.get("customerName") or (c.get("callbackSchedule") or {}).get("customerName") or ""
+            c["customer_name"] = _clean_lead_name(raw_disp_name)
             # Fallback callback time from callbackSchedule.preferredTime
             if not c.get("callback_time"):
                 c["callback_time"] = (c.get("callbackSchedule") or {}).get("preferredTime") or ""
@@ -1456,8 +1466,8 @@ def get_batch_detail(batch_id: str) -> Dict[str, Any]:
                 c["audio_metrics"] = c.get("audio_metrics") or {}
                 if not c.get("recording_url") and c.get("recordingUrl"):
                     c["recording_url"] = c["recordingUrl"]
-                if not c.get("customer_name"):
-                    c["customer_name"] = c.get("customerName") or (c.get("callbackSchedule") or {}).get("customerName") or ""
+                raw_disp_name = c.get("customer_name") or c.get("customerName") or (c.get("callbackSchedule") or {}).get("customerName") or ""
+                c["customer_name"] = _clean_lead_name(raw_disp_name)
                 if not c.get("callback_time"):
                     c["callback_time"] = (c.get("callbackSchedule") or {}).get("preferredTime") or ""
                 
@@ -1481,8 +1491,8 @@ def get_batch_detail(batch_id: str) -> Dict[str, Any]:
                     "customerNumber": digits,
                     "customerNumberRaw": raw_phone if raw_phone.startswith("+") else f"+91{digits}",
                     "phone_number": raw_phone,
-                    "customer_name": lead.get("customer_name") or "",
-                    "customerName": lead.get("customer_name") or "",
+                    "customer_name": "",
+                    "customerName": "",
                     "disposition": "Pending",
                     "rawDisposition": "pending",
                     "callStatus": "pending",
@@ -1726,16 +1736,164 @@ def fetch_crm_missed_calls(
         return []
 
 def _clean_lead_name(val: Any) -> str:
-    """Return a clean customer name or empty string for placeholders."""
-    name = str(val or "").strip()
+    """Return a clean customer name or empty string for placeholders and non-name Excel labels."""
+    name = re.sub(r"\s+", " ", str(val or "").strip())
     if not name:
         return ""
     low = name.lower()
-    if low in ("--", "-", "unknown", "none", "null", "customer", "lead", "na", "n/a"):
+    invalid_exact = {
+        "--", "-", "unknown", "none", "null", "customer", "lead", "na", "n/a", "nil",
+        "not provided", "not_provided", "no name", "sir", "madam", "ma'am", "ji",
+        "bhai", "bro", "caller", "ananya", "swargaseema",
+    }
+    if low in invalid_exact:
         return ""
     if re.fullmatch(r"lead\s*#\d+", low):
         return ""
+    # Reject spreadsheet campaign/disposition/telecaller notes mis-mapped into Name columns
+    words = low.split()
+    if len(words) > 4:
+        return ""
+    if any(tok in ("ni", "not_interested", "interested", "callback", "dropped", "missed", "news", "jad", "campaign") for tok in words):
+        return ""
     return name[:80]
+
+
+_NON_NAME_WORDS = {
+    "ananya", "swargaseema", "shadnagar", "bangalore", "highway", "hyderabad",
+    "madam", "maam", "ma'am", "sir", "ji", "garu", "andi", "amma", "anna", "bhai", "bro",
+    "executive", "senior", "manager", "agent", "assistant", "team", "company",
+    "yes", "no", "ok", "okay", "sure", "please", "thank", "thanks", "thankyou",
+    "sorry", "alright", "fine", "good", "great", "hello", "hi", "hey", "namaste",
+    "busy", "later", "today", "tomorrow", "morning", "evening", "afternoon", "night",
+    "interested", "not", "plots", "plot", "open", "price", "pricing", "details",
+    "brochure", "whatsapp", "number", "callback", "call", "calling", "speaking",
+    "right", "now", "here", "there", "english", "hindi", "telugu", "nothing",
+    "none", "null", "unknown", "provided", "available", "actually", "really",
+    "just", "wait", "one", "minute", "hold", "wrong", "mistake", "disturb",
+    "driving", "outside", "office", "home", "work", "meeting", "free", "from",
+}
+
+
+def _normalize_candidate_spoken_name(raw: str) -> str:
+    """Validate and title-case a candidate caller name extracted from transcript turns."""
+    cleaned = re.sub(r"[^A-Za-z\s\.]", " ", str(raw or "")).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if not cleaned:
+        return ""
+    # Trim trailing polite suffixes or conjunction tails
+    cleaned = re.split(r"\s+(?:and|from|speaking|calling|please|actually|right|because|so|that|who|which)\b", cleaned, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+    cleaned = re.sub(r"\s+(?:ji|garu|andi|sir|madam|maam)\b$", "", cleaned, flags=re.IGNORECASE).strip()
+    words = [w.strip(".") for w in cleaned.split() if w.strip(".")]
+    if not words or len(words) > 3:
+        return ""
+    if not any(len(w) >= 2 for w in words):
+        return ""
+    for w in words:
+        wl = w.lower()
+        if len(w) > 24 or wl in _NON_NAME_WORDS:
+            return ""
+    formatted = " ".join(w.upper() if len(w) == 1 else w.capitalize() for w in words)
+    return _clean_lead_name(formatted)
+
+
+def extract_spoken_caller_name_from_turns(turns: List[Dict[str, Any]]) -> Tuple[Optional[str], bool]:
+    """Extract caller's spoken name from transcript turns. Returns (name, high_confidence)."""
+    if not turns:
+        return None, False
+
+    def _caller_match(txt: str) -> Tuple[Optional[str], bool]:
+        patterns = [
+            (r"\bmy\s+(?:good\s+)?name\s+is\s+([A-Za-z][A-Za-z\s\.]{1,36})", True),
+            (r"\bmy\s+self\s+([A-Za-z][A-Za-z\s\.]{1,36})", True),
+            (r"\bmyself\s+([A-Za-z][A-Za-z\s\.]{1,36})", True),
+            (r"\bmera\s+(?:shubh\s+)?naam\s+([A-Za-z][A-Za-z\s\.]{1,36}?)(?:\s+(?:hai|ji))?(?:[.,!\?]|$)", True),
+            (r"\bnaa?\s+peru\s+([A-Za-z][A-Za-z\s\.]{1,36}?)(?:\s+(?:andi|garu))?(?:[.,!\?]|$)", True),
+            (r"\bi\s+am\s+([A-Za-z]{2,20}(?:\s+[A-Za-z]{2,20})?)(?:\s+(?:speaking|calling|here))?(?:[.,!\?]|$)", False),
+            (r"\bthis\s+is\s+([A-Za-z]{2,20}(?:\s+[A-Za-z]{2,20})?)(?:\s+(?:speaking|calling))?(?:[.,!\?]|$)", False),
+        ]
+        for pat, is_hi in patterns:
+            m = re.search(pat, txt, re.IGNORECASE)
+            if m:
+                cand = _normalize_candidate_spoken_name(m.group(1))
+                if cand:
+                    return cand, is_hi
+        return None, False
+
+    # 1. Explicit self-introduction from caller ("My name is Madhavi.")
+    for t in turns:
+        if t.get("role") == "caller":
+            cand, is_hi = _caller_match(str(t.get("text") or ""))
+            if cand:
+                return cand, is_hi
+
+    # 2. Direct short answer immediately after Ananya asked for their name
+    for idx in range(1, len(turns)):
+        prev_t = turns[idx - 1]
+        curr_t = turns[idx]
+        if prev_t.get("role") == "agent" and curr_t.get("role") == "caller":
+            q_txt = str(prev_t.get("text") or "").lower()
+            if re.search(r"\b(?:your\s+(?:good\s+)?name|know\s+your\s+name|have\s+your\s+name|naam|peru)\b|పేరు|नाम", q_txt):
+                ans_raw = str(curr_t.get("text") or "").strip()
+                ans_stripped = re.sub(r"^(?:yes|yeah|haan|ha|avunu|it'?s|its|i'?m|im|this\s+is|my\s+name\s+is)[,\s]+", "", ans_raw, flags=re.IGNORECASE)
+                cand = _normalize_candidate_spoken_name(ans_stripped)
+                if cand:
+                    return cand, True
+
+    # 3. Agent explicit closing confirmation ("Alright Madhavi, our executive will call you...")
+    caller_spoke = any(t.get("role") == "caller" and str(t.get("text") or "").strip() for t in turns)
+    if caller_spoke:
+        for t in turns:
+            if t.get("role") == "agent":
+                txt = str(t.get("text") or "")
+                m = re.search(
+                    r"\b(?:alright|thank\s+you|thanks|okay|ok|sure|dhanyavaad|shukriya)\s+([A-Z][a-zA-Z]{2,20}(?:\s+[A-Z][a-zA-Z]{2,20})?)(?:\s+(?:ji|garu))?[,\.!\?]",
+                    txt,
+                )
+                if m:
+                    cand = _normalize_candidate_spoken_name(m.group(1))
+                    if cand:
+                        return cand, False
+
+    return None, False
+
+
+def sync_spoken_name_from_transcript(call_uuid: str, turns: List[Dict[str, Any]]) -> Optional[str]:
+    """Repair missing, Excel-polluted, or live-ASR-clipped caller name using transcribed turns."""
+    spoken_name, high_conf = extract_spoken_caller_name_from_turns(turns)
+    if not spoken_name:
+        return None
+    col = get_collection()
+    if col is None:
+        return None
+    try:
+        doc = find_call_doc(call_uuid, {"_id": 1, "customer_name": 1, "customerName": 1, "manual_name_edited": 1, "callbackSchedule": 1})
+        if not doc or doc.get("manual_name_edited"):
+            return None
+        existing_raw = doc.get("customer_name") or doc.get("customerName") or ""
+        existing_clean = _clean_lead_name(existing_raw)
+        should_update = False
+        if not existing_clean:
+            should_update = True
+        elif existing_clean.lower() != spoken_name.lower() and high_conf:
+            should_update = True
+        if should_update:
+            match_query = {"_id": doc["_id"]}
+            set_fields: Dict[str, Any] = {
+                "customer_name": spoken_name,
+                "customerName": spoken_name,
+                "updated_at": now_iso(),
+            }
+            cb_sched = doc.get("callbackSchedule")
+            if isinstance(cb_sched, dict):
+                set_fields["callbackSchedule.customerName"] = spoken_name
+            col.update_one(match_query, {"$set": set_fields})
+            logger.info(f"[{call_uuid[:8]}] Updated caller name from transcript: {existing_raw!r} -> {spoken_name!r}")
+            return spoken_name
+        return existing_clean
+    except Exception as exc:
+        logger.warning(f"Failed syncing spoken name from transcript for {call_uuid}: {exc}")
+        return None
 
 def format_call_time_ist(raw_val: Any) -> str:
     """Format a timestamp/date string into readable IST text, keeping pre-formatted strings intact."""
@@ -1773,9 +1931,8 @@ def extract_lead_context(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     merged = {**raw, **nested}
 
     ctx: Dict[str, Any] = {}
-    clean_name = _clean_lead_name(merged.get("customer_name") or merged.get("customerName"))
-    if clean_name:
-        ctx["customer_name"] = clean_name
+    # Do NOT copy loaded Excel/CRM Name column into customer_name — that column often holds
+    # the previous telecaller/executive or campaign label; name is captured only during the live call.
 
     raw_time = (
         merged.get("call_time")
@@ -1815,13 +1972,13 @@ def extract_lead_context(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     extra_raw = merged.get("extra_details") or merged.get("rawRow")
     if isinstance(extra_raw, dict):
         cleaned_extra: Dict[str, str] = {}
-        skip_values = {clean_name.lower(), str(raw_time or "").strip().lower(), src.lower(), notes.lower()}
+        skip_values = {str(raw_time or "").strip().lower(), src.lower(), notes.lower()}
         for k, v in extra_raw.items():
             key = str(k or "").strip()
             val = str(v or "").strip()
             if not key or not val or val in ("--", "-", "N/A", "na"):
                 continue
-            if re.search(r"phone|mobile|cell|contact_no|number|ph\b", key, re.I):
+            if re.search(r"phone|mobile|cell|contact_no|number|ph\b|name|customer|client|caller|owner|agent|telecaller|executive", key, re.I):
                 continue
             if val.lower() in skip_values:
                 continue
@@ -1912,9 +2069,6 @@ def get_caller_context_for_agent(
             if c_doc:
                 meta = c_doc.get("metadata") or {}
                 merged.update(extract_lead_context(meta))
-                c_name = _clean_lead_name(c_doc.get("customer_name") or c_doc.get("customerName"))
-                if c_name and not merged.get("customer_name"):
-                    merged["customer_name"] = c_name
         except Exception as exc:
             logger.warning(f"Call metadata lookup failed for {call_uuid}: {exc}")
 
