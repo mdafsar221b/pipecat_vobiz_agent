@@ -157,7 +157,7 @@ def format_caller_context_block(caller_context: Optional[Dict[str, Any]] = None)
     attempts = ctx.get("callback_attempts")
     extra = ctx.get("extra_details") if isinstance(ctx.get("extra_details"), dict) else {}
 
-    lines.append(f"- Customer Name: {cust_name if cust_name else 'Not recorded (ask politely before booking)'}")
+    lines.append("- Customer Name: Not collected yet — ALWAYS ask politely for the caller's name on this call (NEVER copy or guess any name from Excel/batch rows or previous agent columns)")
     lines.append(
         f"- Previous Call / Inquiry Time: {call_time if call_time else 'Not recorded (NEVER invent or guess a time)'}"
     )
@@ -178,7 +178,7 @@ def format_caller_context_block(caller_context: Optional[Dict[str, Any]] = None)
     lines.extend([
         "- FACTUAL USAGE RULES:",
         "  * If the caller asks 'When did I call?' / 'Maine kab call kiya?' / 'Nenu eppudu call chesanu?', answer in 1 short polite sentence using the exact Previous Call / Inquiry Time above (or say our records show a recent inquiry/missed call without an exact timestamp if Not recorded).",
-        "  * If a valid Customer Name is listed above, use it naturally or confirm it politely instead of re-asking blindly; only capture real Latin-script names.",
+        "  * NEVER assume, copy, or reuse any name from Excel, batch records, or Caller Record metadata (that column often holds a previous caller/agent label). ALWAYS ask the caller directly for their name on this call and capture every spoken syllable accurately.",
         "  * Only mention Previous Notes or Disposition if the caller asks why you called or brings up prior contact.",
     ])
     return "\n".join(lines)
@@ -229,6 +229,7 @@ def build_system_instruction(
         f"- THIRD-PARTY SIDE-TALK CHECK: If the caller seems to be speaking to someone else nearby (not addressing Swargaseema/plots/you), IGNORE those remarks completely — wait patiently or ask politely once: Telugu 'అండి, మీరు నాతో మాట్లాడుతున్నారా?' | Hindi 'Ji, kya aap mujhse baat kar rahe hain?' | English 'Sorry, are you speaking with me?'.\n"
         f"- NEVER HANG UP ON UNCLEAR VOICE OR CONFUSION: NEVER end the call or call end_call because voice is unclear, garbled, noisy, confused ('hello?', 'kya sun rahe ho?'), or due to surrounding room talk. Calmly clarify once in 1 short sentence if needed and keep listening.\n"
         f"- NO IMMEDIATE / 'NOW' CALLBACKS (CRITICAL): NEVER accept or pass 'Immediate', 'Immediately', 'Now', 'Right now', 'ASAP', or bare 'Today' as callback_time. If the caller asks for details/call right now, politely explain in 1 short sentence that callbacks are scheduled in upcoming slots and ask which future time works (e.g. Today Evening or Tomorrow Morning with a time).\n"
+        f"- SPOKEN CALLER NAME CAPTURE & ACCURATE SPELLING (CRITICAL): You do NOT know the caller's name before they tell you on this call — NEVER use any name from Excel/batch metadata. Always ask for their name politely on the call, listen carefully to EVERY syllable of their Indian name without clipping or dropping letters (for example, 'Madhavi' NOT 'Madri', 'Sridevi' NOT 'Srivi', 'Lakshmi' NOT 'Laki'), repeat it cleanly when confirming, and if the name sounded muffled/unclear ask politely once to repeat it before calling end_call.\n"
         f"- MANDATORY 2-STEP CONFIRMATION BEFORE 'interested': Even if you hear 'haan', 'theek hai', 'ok', or a time like '4 baje', NEVER call end_call(disposition='interested') right away. First confirm their preferred upcoming callback slot (without repeating your executive speech if already stated), collect/confirm their real name, wait for their direct 'Yes/Haan/Avunu', and ONLY then set caller_confirmed_callback=true and call end_call(disposition='interested').\n"
         f"- STRICT DISPOSITION BOUNDARIES: ONLY invoke end_call(disposition='not_interested') when the caller clearly and directly declines the plots/callback offer itself. ONLY invoke end_call(disposition='interested') with verified Latin/English customer_name, explicit upcoming callback_time (never immediate/now), and caller_confirmed_callback=true."
     )
@@ -252,10 +253,11 @@ def validate_interested_end_call(
     if not is_confirmed:
         return None, None, "caller_confirmed_callback must be true after direct caller confirmation"
 
-    raw_name = data.get("customer_name") or (caller_context or {}).get("customer_name")
+    # Strictly require the name spoken by the caller on this call (never fall back to Excel/CRM metadata)
+    raw_name = data.get("customer_name")
     clean_name = db._clean_lead_name(raw_name)
-    if not clean_name or clean_name.lower() in ("sir", "madam", "ji", "bhai", "bro", "caller"):
-        return None, None, "missing verified customer_name"
+    if not clean_name:
+        return None, None, "missing verified spoken customer_name"
 
     valid_cb, cb_err = db.validate_callback_time_slot(data.get("callback_time"))
     if cb_err or not valid_cb:
@@ -985,7 +987,11 @@ async def run_vobiz_agent(
             },
             "customer_name": {
                 "type": "string",
-                "description": "Full or first name clearly spoken by the caller (or verified from Caller Record) in English Latin letters only (e.g. 'Shiva', 'Ramesh', 'Priya'). Never pass 'unknown' or guess from noise.",
+                "description": (
+                    "Exact full name clearly spoken by the caller on THIS call ONLY in standard English Latin spelling (NEVER copy from Excel, batch records, or Caller Record). "
+                    "Listen carefully to all syllables and vowels without shortening or corrupting names (e.g. 'Madhavi' NOT 'Madri', 'Sridevi' NOT 'Srivi', 'Shiva', 'Ramesh'). "
+                    "Never pass 'unknown', 'Not Provided', campaign/agent notes, or guessed letters."
+                ),
             },
             "callback_time": {
                 "type": "string",
@@ -1297,8 +1303,6 @@ async def run_vobiz_agent(
         tracer.record_event("gemini_session_ready", {"model": GEMINI_MODEL, "voice": GEMINI_VOICE})
         # Seed concise initial turn state referencing unified system_instruction rules
         ctx_bits: List[str] = []
-        if caller_context.get("customer_name"):
-            ctx_bits.append(f"Name={caller_context['customer_name']}")
         if caller_context.get("call_time"):
             ctx_bits.append(f"CalledAt={caller_context['call_time']}")
         ctx_summary = f" Caller record: {', '.join(ctx_bits)}." if ctx_bits else ""
@@ -1310,7 +1314,7 @@ async def run_vobiz_agent(
             f"speak strictly 1 warm concise sentence per turn, NEVER repeat 'senior executive' phrases across turns; on a first soft 'No'/'Ledu'/'Endu'/'Enduku' NEVER pitch an executive callback — apologize politely once (Hindi in pure Hindi: 'Pareshan karne ke liye maafi chahti hoon ji...') and ask if they want to know about Swargaseema (if YES, tell them; if NO, say goodbye once and invoke end_call(disposition='not_interested') immediately), "
             f"ignore third-party side conversations, handle 'Who are you?' and 'When did I call?' factually, "
             f"if caller asks whether to call back on this number or says they will call themselves, tell them NOT this number and share '{spoken_cb_num}' slowly with an offer to repeat once (wait for yes/no, repeat slowly if yes, end cleanly with disposition='inquiry_drop' once noted), "
-            f"and before calling end_call(disposition='interested') ALWAYS get explicit direct yes + a specific UPCOMING callback slot (never 'Immediate'/'Now') + name (caller_confirmed_callback=true)."
+            f"and before calling end_call(disposition='interested') ALWAYS ask and capture ONLY the caller's exact spoken name on this call preserving all syllables carefully (e.g. 'Madhavi' not 'Madri', never from Excel/batch metadata) + explicit direct yes + a specific UPCOMING callback slot (never 'Immediate'/'Now') + caller_confirmed_callback=true."
         )
         dev_instruction = (
             f"Call connected. Opening greeting already delivered: '{active_greeting}'. "
