@@ -114,6 +114,7 @@ async def lifespan(app: FastAPI):
     logging.getLogger("uvicorn.access").addFilter(PollingEndpointFilter())
     logger.info("Initializing database and agent components...")
     db.get_collection()
+    db.init_default_templates()
     t_enabled = db.is_transcript_enabled()
     logger.info(f"Global transcript mode: {'ENABLED' if t_enabled else 'DISABLED (low-cost Gemini mode)'}")
     logger.info(f"Pipecat Vobiz Server active at {get_public_url() or f'http://127.0.0.1:{PORT}'}")

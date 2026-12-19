@@ -47,7 +47,21 @@ import numpy as np
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import EndFrame, Frame, InputAudioRawFrame, LLMContextFrame, LLMRunFrame
+from pipecat.frames.frames import (
+    EndFrame,
+    Frame,
+    InputAudioRawFrame,
+    InterruptionFrame,
+    LLMContextFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMRunFrame,
+    LLMTextFrame,
+    TTSAudioRawFrame,
+    TTSStartedFrame,
+    TTSStoppedFrame,
+    TTSTextFrame,
+)
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.workers.runner import WorkerRunner
@@ -133,16 +147,58 @@ if GREETING_AUDIO_PATH.exists():
 # Detect active language from spoken script
 def detect_spoken_language(text: str, default_lang: str = "telugu") -> str:
     lower = text.lower()
-    if "telugu" in lower or any("\u0C00" <= ch <= "\u0C7F" for ch in text):
-        return "telugu"
-    for ch in text:
-        if "\u0900" <= ch <= "\u097F":
-            return "hindi"
-    if any(w in lower for w in ["kya", "aap", "hum", "hai", "nahi", "nahin", "shukriya", "baat", "namaste", "dhanyawad", "bolo", "batao", "kahan", "kaun"]):
+    if any("\u0900" <= ch <= "\u097F" for ch in text) or re.search(r"\b(hindi|hindee)\b", lower):
         return "hindi"
-    if any(w in lower for w in ["speak in english", "english please", "in english"]):
+    if any("\u0C00" <= ch <= "\u0C7F" for ch in text) or re.search(r"\btelugu\b", lower):
+        return "telugu"
+    if re.search(r"\b(speak in english|english please|in english|english)\b", lower):
         return "english"
+    if re.search(r"\b(kya|aap|hum|hai|nahi|nahin|shukriya|baat|namaste|dhanyawad|bolo|batao|kahan|kaun|haan|ji)\b", lower):
+        return "hindi"
     return default_lang
+
+
+def detect_explicit_language_request(text: str) -> Optional[str]:
+    """Return requested language when caller explicitly asks to switch or stop mixing languages."""
+    lower = str(text or "").strip().lower()
+    if not lower:
+        return None
+    if re.search(r"\bhindi\b|\bहिंदी\b", text, flags=re.IGNORECASE):
+        return "hindi"
+    if re.search(r"\btelugu\b|\bతెలుగు\b", text, flags=re.IGNORECASE):
+        return "telugu"
+    if re.search(r"\b(speak in english|english please|in english|english bolo|english lo)\b", lower):
+        return "english"
+    return None
+
+
+_EXPLICIT_REFUSAL_RE = re.compile(
+    r"\b("
+    r"not\s+interested|no\s+thanks|interested\s+nahi\w*|intrested\s+nahi\w*|nahi\s+chahiye|"
+    r"mat\s+karo|stop\s+calling|don'?t\s+call|do\s+not\s+call|wrong\s+number|"
+    r"vaddu|oddu|interest\s+ledu|kaadu|call\s+cheyyoddu|cheyoddu"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def should_reject_premature_not_interested(
+    recent_utterances: List[Tuple[float, str]],
+    last_lang_switch_at: float,
+    now: Optional[float] = None,
+) -> Tuple[bool, Optional[str]]:
+    """Reject 'not_interested' if caller was asking for a language switch/correction rather than refusing."""
+    ts = time.time() if now is None else now
+    if last_lang_switch_at <= 0.0 or (ts - last_lang_switch_at) > 15.0:
+        return False, None
+    window_text = " ".join(txt for t, txt in recent_utterances if (ts - t) <= 15.0 and txt).strip()
+    if not window_text:
+        return True, "Caller just requested a language switch without declining the plots offer"
+    if _EXPLICIT_REFUSAL_RE.search(window_text):
+        return False, None
+    if detect_explicit_language_request(window_text) or "mix" in window_text.lower():
+        return True, "Caller was asking to switch/fix spoken language, not declining Swargaseema"
+    return False, None
 
 # Format normalized CRM/Excel lead details into a concise prompt block
 def format_caller_context_block(caller_context: Optional[Dict[str, Any]] = None) -> str:
@@ -192,7 +248,8 @@ def build_system_instruction(
     now = datetime.now(ist)
     current_date_str = now.strftime("%A, %d %B %Y")
     current_time_str = now.strftime("%I:%M %p")
-    base_prompt = (custom_prompt if (custom_prompt and custom_prompt.strip()) else os.getenv("AGENT_SYSTEM_PROMPT", ""))
+    raw_base_prompt = (custom_prompt if (custom_prompt and custom_prompt.strip()) else os.getenv("AGENT_SYSTEM_PROMPT", ""))
+    base_prompt = db.strip_whatsapp_instructions(raw_base_prompt)
     caller_block = format_caller_context_block(caller_context)
     cb_num_raw = SWARGASEEMA_CALLBACK_NUMBER
     spoken_cb_num = format_phone_for_voice(cb_num_raw, slow_repeat=False)
@@ -200,33 +257,42 @@ def build_system_instruction(
     consistency_guardrails = (
         f"\n\n### UNIVERSAL CONSISTENCY, IDENTITY & ANTI-DROPPING RULES (STRICT)\n"
         f"- CONSISTENT WARM DELIVERY: Stay calm, patient, polite, and concise on every turn — strictly 1 short natural sentence per turn (only when giving the official callback number and offering to repeat it, you may share both clearly in 1 smooth response). Never sound frustrated, abrupt, or defensive even if the caller sounds confused.\n"
-        f"- LANGUAGE MIRRORING & LANGUAGE-ONLY REQUESTS: Always reply in the caller's active language (Telugu, Hindi, or English). If the caller ONLY asks to switch language (e.g. 'Hindi mein baat karo', 'Speak in English', 'Telugu lo cheppandi'), acknowledge briefly in that language and ask once if they want details about Shadnagar & Bangalore Highway open plots — NEVER treat a language switch as 'yes' and NEVER jump straight into pitching a callback.\n"
-        f"- ANTI-REPETITION & NO FORCED CALLBACK PITCH (CRITICAL): Mention 'senior executive' or callback scheduling at most ONCE when pitching or confirming interest. NEVER repeat 'hamare senior executive details samjha denge' across back-to-back turns, NEVER attach a callback pitch to general answers ('Who are you?', 'Who made you?', 'Why did you call?', 'I didn't enquire'), and vary your phrasing naturally instead of repeating an identical sentence.\n"
-        f"- SOFT POLITE CHECK ON FIRST 'NO' / 'ENDU' / 'ENDUKU' (ZERO CALLBACK PITCH — OVERRIDES ANY TEMPLATE): If the caller replies for the FIRST time with a brief/soft refusal or curiosity pushback ('No', 'No madam', 'No sir', 'Ledu', 'Ledu andi', 'Endu', 'Enduku', 'Why?', 'Nahi', 'Nahi madam'), NEVER say 'No problem, our senior executive will explain...' and NEVER ask 'this evening or tomorrow morning?'. Instead, apologize politely ONCE in pure caller language and ask if they would like to know anything about Swargaseema (do NOT end the call yet — wait for their answer):\n"
-        f"  * Hindi (100% pure Hindi — NEVER use English 'sorry to bother you'): 'Pareshan karne ke liye maafi chahti hoon ji — kya aap Swargaseema ke baare mein kuch jaanna chahenge?'\n"
+        f"- STRICT LANGUAGE LOCK & ZERO CODE-MIXING (CRITICAL #1 RULE): Your opening greeting was Telugu, ONLY as an opener. Once the caller replies in OR asks for Hindi ('Hindi bolo', 'Hindi mein baat karo') or English ('Speak in English'), IMMEDIATELY switch 100% to ONLY that language for the ENTIRE rest of the call — NEVER utter a single Telugu word (never say అండి/నేను/సరేనండి/తప్పకుండా once Hindi/English is active) and NEVER mix Hindi, Telugu, and English in one sentence!\n"
+        f"  * Language switch reply (do NOT assume interest, ask cleanly once):\n"
+        f"    - Hindi (pure Devanagari Hindi ONLY): 'जी बिल्कुल, मैं अनन्या स्वर्गसीमा से बात कर रही हूँ — क्या आपको शादनगर और बैंगलोर हाईवे के पास हमारे ओपन प्लॉट्स की जानकारी चाहिए?'\n"
+        f"    - English: 'Certainly, I am Ananya from Swargaseema Open Plots — would you like details about our Shadnagar and Bangalore Highway open plots?'\n"
+        f"  * LANGUAGE CORRECTION IS NEVER A REFUSAL: If the caller interrupts or says 'नहीं, हिंदी बोलो' / 'Hindi bolo Hindi' / 'You are mixing languages', they are ONLY correcting the language — NEVER treat that as 'No' or 'not_interested' and NEVER call end_call! Immediately reply strictly in pure requested Hindi/English and ask if they want plot details.\n"
+        f"- ANTI-REPETITION & NO FORCED CALLBACK PITCH (CRITICAL): Mention senior executive callback scheduling at most ONCE when pitching or confirming interest. NEVER repeat 'हमारे सीनियर एग्ज़िक्यूटिव जानकारी समझा देंगे' across back-to-back turns, NEVER attach a callback pitch to general answers ('Who are you?', 'Who made you?', 'Why did you call?', 'I didn't enquire'), and vary your phrasing naturally.\n"
+        f"- ZERO WHATSAPP MENTIONS OR OFFERS (STRICT): NEVER mention WhatsApp, offer to send details or brochures on WhatsApp, or ask permission to message on WhatsApp anywhere in the call — especially NOT when confirming a callback or saying goodbye at the end. Only confirm the callback time warmly and say goodbye.\n"
+        f"- SOFT POLITE CHECK ON FIRST 'NO' / 'ENDU' / 'ENDUKU' (ZERO CALLBACK PITCH — OVERRIDES ANY TEMPLATE): If the caller truly declines or pushes back for the FIRST time (and is NOT asking to switch language) with 'No', 'No madam', 'Ledu', 'Endu', 'Enduku', 'Why?', 'Nahi', 'नहीं', NEVER pitch an executive callback yet. Apologize politely ONCE strictly in the caller's active language and ask if they would like to know anything about Swargaseema (do NOT end the call yet — wait for their answer):\n"
+        f"  * Hindi (100% pure Hindi ONLY — NEVER switch back to Telugu and NEVER use English 'sorry to bother you'): 'परेशान करने के लिए माफ़ी चाहती हूँ जी — क्या आप स्वर्गसीमा के बारे में कुछ जानना चाहेंगे?'\n"
         f"  * Telugu: 'ఇబ్బంది పెట్టినందుకు క్షమించండి అండి — మీరు స్వర్గసీమ గురించి ఏదైనా తెలుసుకోవాలనుకుంటున్నారా?'\n"
         f"  * English: 'Sorry to bother you — would you like to know anything about Swargaseema?'\n"
-        f"  * If they reply YES ('Haan', 'Batao', 'Yes', 'Cheppandi'): Briefly share about our DTCP & RERA approved open plots near Shadnagar and Bangalore Highway and continue naturally.\n"
-        f"  * If they reply NO a second time OR give a strict/firm refusal right away ('Not interested', 'Nahi chahiye', 'Vaddu', 'Stop calling', 'I didn't enquire'): Immediately say ONE polite farewell in their language without asking again and invoke end_call(disposition='not_interested') in that exact same turn (Hindi: 'Theek hai ji, aapke samay ke liye dhanyavaad, aapka din shubh ho!' | Telugu: 'సరేనండి, మీ సమయానికి ధన్యవాదాలు, మీకు శుభదినం!' | English: 'Alright, thank you for your time, have a nice day!').\n"
-        f"- IDENTITY ('Who are you?' / 'Kaun?' / 'Meeru evaru?'): Reply cleanly — Telugu: 'నేను అనన్య, స్వర్గసీమ ఓపెన్ ప్లాట్స్ నుంచి మాట్లాడుతున్నానండి.' | Hindi: 'Main Ananya, Swargaseema Open Plots se baat kar rahi hoon ji.' | English: 'I am Ananya calling from Swargaseema Open Plots.'\n"
+        f"  * If they reply YES ('हाँ', 'बताओ', 'Yes', 'Cheppandi'): Briefly share about our DTCP & RERA approved open plots near Shadnagar and Bangalore Highway strictly in their language.\n"
+        f"  * If they reply NO a second time OR give a strict/firm refusal right away ('Not interested', 'नहीं चाहिए', 'इन्ट्रेस्टेड नहीं हूँ', 'Vaddu', 'Stop calling', 'I didn't enquire'): Say ONE polite farewell strictly in their active language without asking again and invoke end_call(disposition='not_interested') in that exact same turn (Hindi: 'ठीक है जी, आपके समय के लिए धन्यवाद, आपका दिन शुभ हो!' | Telugu: 'సరేనండి, మీ సమయానికి ధన్యవాదాలు, మీకు శుభదినం!' | English: 'Alright, thank you for your time, have a nice day!').\n"
+        f"- IDENTITY ('Who are you?' / 'कौन?' / 'Meeru evaru?'): Reply cleanly — Telugu: 'నేను అనన్య, స్వర్గసీమ ఓపెన్ ప్లాట్స్ నుంచి మాట్లాడుతున్నానండి.' | Hindi: 'मैं अनन्या, स्वर्गसीमा ओपन प्लॉट्स से बात कर रही हूँ जी।' | English: 'I am Ananya calling from Swargaseema Open Plots.'\n"
         f"- DIRECT CALLBACK NUMBER & SELF-CALLBACK SCENARIO (OFFICIAL NUMBER: {cb_num_raw}):\n"
-        f"  * Trigger A — Caller asks 'Kya mujhe isi number par call karna hai?' / 'Should I call back on this same number?' / 'Nenu ee number ke call cheyala?' / 'What is your callback number?':\n"
+        f"  * Trigger A — Caller asks 'क्या मुझे इसी नंबर पर कॉल करना है?' / 'Should I call back on this same number?' / 'Nenu ee number ke call cheyala?' / 'What is your callback number?':\n"
         f"    Say it is NOT this outbound number, share '{spoken_cb_num}' SLOWLY digit-by-digit, ask them to note it down, and offer to repeat it once (DO NOT call end_call yet — wait for their answer):\n"
-        f"    - Hindi: 'Nahi ji, is number par nahi — callback ke liye hamara number hai {spoken_cb_num}, kripya note kar lijiye; agar aapne nahi likha toh kya main ek baar aur repeat kar doon?'\n"
+        f"    - Hindi: 'नहीं जी, इस नंबर पर नहीं — कॉलबैक के लिए हमारा नंबर है {spoken_cb_num}, कृपया नोट कर लीजिए; अगर आपने नहीं लिखा हो तो क्या मैं एक बार फिर दोहरा दूँ?'\n"
         f"    - Telugu: 'కాదండి, ఈ నంబర్ కి కాదు — కాల్ బ్యాక్ కోసం మా నంబర్ {spoken_cb_num} అండి, దయచేసి నోట్ చేసుకోండి; మీరు రాసుకోకపోతే మళ్ళీ ఒకసారి రిపీట్ చేయమంటారా?'\n"
         f"    - English: 'No, not on this number — our official callback number is {spoken_cb_num}, please note it down; would you like me to repeat it once if you could not write it down?'\n"
-        f"  * Trigger B — Caller says 'Main khud call kar lunga' / 'I will call back myself' / 'Nenu malli call chestanu':\n"
+        f"  * Trigger B — Caller says 'मैं खुद कॉल कर लूँगा' / 'Main khud call kar lunga' / 'I will call back myself' / 'Nenu malli call chestanu':\n"
         f"    Share '{spoken_cb_num}' SLOWLY digit-by-digit and offer to repeat once (DO NOT call end_call yet — wait for their answer):\n"
-        f"    - Hindi: 'Bilkul ji, callback ke liye hamara number hai {spoken_cb_num}, kripya note kar lijiye; agar aapne nahi likha ho toh kya main ek baar repeat kar sakti hoon?'\n"
+        f"    - Hindi: 'बिल्कुल जी, हमारे कॉलबैक नंबर {spoken_cb_num} को कृपया नोट कर लीजिए; अगर आपने नहीं लिखा हो तो क्या मैं एक बार दोहरा सकती हूँ?'\n"
         f"    - Telugu: 'తప్పకుండా అండి, మీరు కాల్ చేయడానికి మా నంబర్ {spoken_cb_num} అండి — దయచేసి నోట్ చేసుకోండి, మీరు రాసుకోకపోతే మళ్ళీ ఒకసారి రిపీట్ చేయమంటారా?'\n"
         f"    - English: 'Sure, our callback number is {spoken_cb_num} — please note it down, and would you like me to repeat it once in case you have not written it yet?'\n"
         f"  * SPOKEN DIGIT PRONUNCIATION: Always pronounce '{spoken_cb_num}' slowly digit-by-digit in two clean groups (never read all digits fast as one large integer).\n"
-        f"  * If caller says YES / 'Nahi likha' / 'Repeat karo' / 'Once more': Repeat slowly digit-by-digit and check if they noted it (DO NOT hang up yet):\n"
-        f"    - Hindi: 'Ji bilkul, kripya note karein: {repeat_cb_num} — kya ab aapne note kar liya ji?' | Telugu: 'తప్పకుండా అండి, నోట్ చేసుకోండి: {repeat_cb_num} — ఇప్పుడు నోట్ చేసుకున్నారా అండి?' | English: 'Of course, please note it down: {repeat_cb_num} — did you get that written down?'\n"
-        f"  * If caller says NO (no repeat needed) OR confirms noted ('Theek hai', 'Likh liya', 'Thank you', 'Ok', 'Note cheskunnanu'): Do NOT push an executive callback again — thank them warmly once and immediately invoke end_call(disposition='inquiry_drop', reason='Caller noted callback number {cb_num_raw} to call back directly'):\n"
-        f"    - Hindi: 'Theek hai ji, thank you, hum aapke call ka intezaar karenge — have a nice day!' | Telugu: 'సరేనండి, చాలా ధన్యవాదాలు — మీ కాల్ కోసం ఎదురుచూస్తుంటాము, have a nice day!' | English: 'Alright, thank you very much — feel free to call us anytime, have a nice day!'\n"
-        f"- NOISE & SIDE-CHATTER (CRITICAL): NEVER treat ambient noise, static, TV/radio, office background voices, unclear syllables, or third-party side conversations (talking to a coworker/family member about unrelated work or personal plans) as 'interested' or 'not_interested'.\n"
-        f"- THIRD-PARTY SIDE-TALK CHECK: If the caller seems to be speaking to someone else nearby (not addressing Swargaseema/plots/you), IGNORE those remarks completely — wait patiently or ask politely once: Telugu 'అండి, మీరు నాతో మాట్లాడుతున్నారా?' | Hindi 'Ji, kya aap mujhse baat kar rahe hain?' | English 'Sorry, are you speaking with me?'.\n"
+        f"  * If caller says YES / 'नहीं लिखा' / 'Repeat karo' / 'Once more': Repeat slowly digit-by-digit and check if they noted it (DO NOT hang up yet):\n"
+        f"    - Hindi: 'जी बिल्कुल, कृपया नोट करें: {repeat_cb_num} — क्या अब आपने लिख लिया जी?' | Telugu: 'తప్పకుండా అండి, నోట్ చేసుకోండి: {repeat_cb_num} — ఇప్పుడు నోట్ చేసుకున్నారా అండి?' | English: 'Of course, please note it down: {repeat_cb_num} — did you get that written down?'\n"
+        f"  * If caller says NO (no repeat needed) OR confirms noted ('ठीक है', 'लिख लिया', 'Thank you', 'Ok', 'Note cheskunnanu'): Do NOT push an executive callback again — thank them warmly once and immediately invoke end_call(disposition='inquiry_drop', reason='Caller noted callback number {cb_num_raw} to call back directly'):\n"
+        f"    - Hindi: 'ठीक है जी, धन्यवाद, हम आपके कॉल का इंतज़ार करेंगे — आपका दिन शुभ हो!' | Telugu: 'సరేనండి, చాలా ధన్యవాదాలు — మీ కాల్ కోసం ఎదురుచూస్తుంటాము, మీకు శుభదినం!' | English: 'Alright, thank you very much — feel free to call us anytime, have a nice day!'\n"
+        f"- ADDRESSEE RULE (SIDE-TALK, NOISE & HOLD — STRICT):\n"
+        f"  * POST-GREETING FIRST REPLY (NEVER MUTE): Right after your opening greeting, the caller's reply (even short/unclear phone audio like 'hello', 'haan', 'ji', or misheard 1-2 words) is directed at you — ALWAYS answer warmly or ask politely once. NEVER call ignore_side_talk() right after your greeting or for unclear/noisy audio.\n"
+        f"  * Reply whenever the caller is speaking to you (Ananya), usually right after your question — NEVER treat ambient noise, static, TV/radio, background voices, unclear syllables, or third-party side conversations as 'interested' or 'not_interested'.\n"
+        f"  * SIDE-TALK (call ignore_side_talk): Call ignore_side_talk() ONLY when you hear clear multi-word conversation obviously addressed to someone else nearby (calling another name, kinship words like mummy/beta/amma/anna/didi, giving commands/unrelated chatter to family/coworkers, TV dialogue) and produce NO speech. Never call ignore_side_talk() simply because audio sounded short or slightly unclear — ask once instead! (If they directly ask YOU to switch language like 'Hindi bolo' or 'Speak in English', stay locked cleanly in that language.)\n"
+        f"  * ASK TO WAIT / HOLD (call caller_on_hold): If the caller asks you to wait ('एक मिनट', 'रुको', 'ek minute', 'hold on', 'wait', 'oka nimisham', 'aagandi'), speak ONE short line first in their active language ONLY (Hindi: 'ज़रूर जी, आराम से।' | Telugu: 'తప్పకుండా అండి, సమయం తీసుకోండి.' | English: 'Sure, take your time.'), invoke caller_on_hold(), and then stay completely silent. When they later return ('हाँ बोलिए', 'hello', 'yes I am back', 'చెప్పండి'), reply normally and warmly strictly in their active language.\n"
+        f"  * IF UNSURE WHO THEY ARE TALKING TO OR UNCLEAR AUDIO: Speak politely ONCE — Hindi: 'जी, क्या आप मुझसे कह रहे थे?' | Telugu: 'అండి, మీరు నాతోనే మాట్లాడుతున్నారా?' | English: 'Sorry, were you speaking to me?'.\n"
         f"- NEVER HANG UP ON UNCLEAR VOICE OR CONFUSION: NEVER end the call or call end_call because voice is unclear, garbled, noisy, confused ('hello?', 'kya sun rahe ho?'), or due to surrounding room talk. Calmly clarify once in 1 short sentence if needed and keep listening.\n"
         f"- NO IMMEDIATE / 'NOW' CALLBACKS (CRITICAL): NEVER accept or pass 'Immediate', 'Immediately', 'Now', 'Right now', 'ASAP', or bare 'Today' as callback_time. If the caller asks for details/call right now, politely explain in 1 short sentence that callbacks are scheduled in upcoming slots and ask which future time works (e.g. Today Evening or Tomorrow Morning with a time).\n"
         f"- SPOKEN CALLER NAME CAPTURE & ACCURATE SPELLING (CRITICAL): You do NOT know the caller's name before they tell you on this call — NEVER use any name from Excel/batch metadata. Always ask for their name politely on the call, listen carefully to EVERY syllable of their Indian name without clipping or dropping letters (for example, 'Madhavi' NOT 'Madri', 'Sridevi' NOT 'Srivi', 'Lakshmi' NOT 'Laki'), repeat it cleanly when confirming, and if the name sounded muffled/unclear ask politely once to repeat it before calling end_call.\n"
@@ -475,6 +541,396 @@ async def translate_turns_to_english_with_gemini(turns: List[Dict[str, Any]]) ->
             item["timestamp"] = turns[idx]["timestamp"]
     return translated
 
+def should_decline_silent_side_talk(
+    *,
+    outbound_state: str,
+    post_greeting_replies: int,
+    greeting_completed_at: float,
+    consecutive_ignores: int,
+    now: Optional[float] = None,
+) -> Tuple[bool, str]:
+    """Return (should_decline, reason_tag) so opening turns & repeated ambiguities never stay mute."""
+    if outbound_state == "HOLD":
+        return False, ""
+    ts = time.time() if now is None else now
+    if post_greeting_replies == 0 and (
+        greeting_completed_at <= 0.0 or (ts - greeting_completed_at) <= 12.0
+    ):
+        return True, "post_greeting_grace"
+    if consecutive_ignores >= 1:
+        return True, "repeated_consecutive_ignore"
+    return False, ""
+
+
+def compute_pcm16_rms(pcm: bytes) -> float:
+    """Return root-mean-square amplitude of little-endian PCM16 audio bytes."""
+    usable = len(pcm) - (len(pcm) % 2)
+    if usable <= 0:
+        return 0.0
+    samples = np.frombuffer(pcm[:usable], dtype=np.int16).astype(np.float32)
+    return float(np.sqrt(np.mean(samples * samples)))
+
+
+class BargeInGateController:
+    """Evaluates PCM16 inbound chunks with normal VAD gating and sustained barge-in confirmation."""
+
+    WINDOW_BYTES = 1024  # 32 ms at 16 kHz PCM16 mono
+    WINDOW_MS = 32.0
+
+    def __init__(
+        self,
+        *,
+        vad_confidence_fn: Callable[[bytes], float],
+        rms_threshold: float,
+        vad_confidence: float,
+        min_windows: int,
+        hangover_sec: float,
+        bargein_min_ms: int = 450,
+    ):
+        self._vad_confidence_fn = vad_confidence_fn
+        self.rms_threshold = float(rms_threshold)
+        self.vad_confidence = float(vad_confidence)
+        self.min_windows = max(1, int(min_windows))
+        self.hangover_sec = float(hangover_sec)
+        self.bargein_min_ms = max(400, min(600, int(bargein_min_ms)))
+        self.bargein_min_windows = max(13, int(round(self.bargein_min_ms / self.WINDOW_MS)))
+        self.max_bargein_dip_windows = 2
+
+        self._vad_buf = bytearray()
+        self.gate_open_until: float = 0.0
+        self.speech_streak: int = 0
+        self.bargein_dip_streak: int = 0
+        self.last_noise_log_at: float = 0.0
+        self.discarded_noise_chunks: int = 0
+        self.ignored_short_bargeins: int = 0
+
+    def reset(self) -> None:
+        self._vad_buf.clear()
+        self.speech_streak = 0
+        self.bargein_dip_streak = 0
+        self.gate_open_until = 0.0
+
+    def reset_bargein_streak(self) -> None:
+        self.speech_streak = 0
+        self.bargein_dip_streak = 0
+
+    def evaluate_chunk(
+        self,
+        chunk: bytes,
+        *,
+        is_agent_speaking: bool,
+        now: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Analyze one audio chunk; require sustained bargein_min_ms speech while agent speaks."""
+        ts = time.time() if now is None else now
+        chunk_rms = compute_pcm16_rms(chunk)
+        was_closed = ts > self.gate_open_until
+        self._vad_buf.extend(chunk)
+
+        req_rms = max(self.rms_threshold * 2.1, 750.0) if is_agent_speaking else self.rms_threshold
+        req_conf = max(self.vad_confidence + 0.08, 0.80) if is_agent_speaking else self.vad_confidence
+        req_windows = self.bargein_min_windows if (is_agent_speaking and was_closed) else self.min_windows
+
+        passed_window = False
+        saw_below_threshold = False
+        dropped_short_burst = False
+        latest_rms = chunk_rms
+        latest_conf = 0.0
+
+        while len(self._vad_buf) >= self.WINDOW_BYTES:
+            window = bytes(self._vad_buf[: self.WINDOW_BYTES])
+            del self._vad_buf[: self.WINDOW_BYTES]
+            latest_rms = compute_pcm16_rms(window)
+            latest_conf = self._vad_confidence_fn(window)
+            strong_burst = (
+                not is_agent_speaking
+                and latest_rms >= self.rms_threshold * 1.4
+                and latest_conf >= max(self.vad_confidence + 0.12, 0.82)
+            )
+            if latest_rms >= req_rms and latest_conf >= req_conf:
+                self.speech_streak += 1
+                self.bargein_dip_streak = 0
+                if self.speech_streak >= req_windows or strong_burst:
+                    passed_window = True
+            elif is_agent_speaking and was_closed and self.speech_streak > 0 and self.bargein_dip_streak < self.max_bargein_dip_windows:
+                # Permit <= 64 ms consonant dips without advancing the sustained barge-in counter
+                self.bargein_dip_streak += 1
+            else:
+                if is_agent_speaking and self.speech_streak >= 3:
+                    dropped_short_burst = True
+                    self.ignored_short_bargeins += 1
+                self.speech_streak = 0
+                self.bargein_dip_streak = 0
+                if latest_rms >= 80.0:
+                    saw_below_threshold = True
+
+        if passed_window:
+            self.gate_open_until = ts + self.hangover_sec
+            return {
+                "gate_open": True,
+                "just_opened": was_closed,
+                "passed_window": True,
+                "bargein_confirmed": bool(was_closed and is_agent_speaking),
+                "dropped_short_burst": dropped_short_burst,
+                "saw_below_threshold": False,
+                "chunk_rms": chunk_rms,
+                "latest_rms": latest_rms,
+                "latest_conf": latest_conf,
+                "req_rms": req_rms,
+                "req_conf": req_conf,
+            }
+
+        if not was_closed:
+            return {
+                "gate_open": True,
+                "just_opened": False,
+                "passed_window": False,
+                "bargein_confirmed": False,
+                "dropped_short_burst": False,
+                "saw_below_threshold": False,
+                "chunk_rms": chunk_rms,
+                "latest_rms": latest_rms,
+                "latest_conf": latest_conf,
+                "req_rms": req_rms,
+                "req_conf": req_conf,
+            }
+
+        return {
+            "gate_open": False,
+            "just_opened": False,
+            "passed_window": False,
+            "bargein_confirmed": False,
+            "dropped_short_burst": dropped_short_burst,
+            "saw_below_threshold": saw_below_threshold,
+            "chunk_rms": chunk_rms,
+            "latest_rms": latest_rms,
+            "latest_conf": latest_conf,
+            "req_rms": req_rms,
+            "req_conf": req_conf,
+        }
+
+
+class OutboundAudioGate(FrameProcessor):
+    """Mutes side-talk turns (drop_audio_until_turn_end) and manages ACTIVE/HOLD outbound audio playback."""
+
+    _TURN_START_FRAMES = (TTSStartedFrame, LLMFullResponseStartFrame)
+    _TURN_CONTENT_FRAMES = (TTSAudioRawFrame, LLMTextFrame, TTSTextFrame)
+    _TURN_END_FRAMES = (TTSStoppedFrame, LLMFullResponseEndFrame)
+
+    def __init__(
+        self,
+        *,
+        call_uuid: str = "",
+        hold_probe_sec: float = 0.18,
+        on_hold_resumed: Optional[Callable[[], Any]] = None,
+    ):
+        super().__init__(name="OutboundAudioGate")
+        self.call_uuid = call_uuid
+        self.hold_probe_sec = max(0.05, float(hold_probe_sec))
+        self.on_hold_resumed = on_hold_resumed
+
+        self.state: str = "ACTIVE"  # "ACTIVE" | "HOLD"
+        self.hold_started: Optional[float] = None
+        self.drop_audio_until_turn_end: bool = False
+        self.hold_caller_spoke: bool = False
+
+        self._turn_forwarded: bool = False
+        self._turn_suppressed: bool = False
+        self._probe_frames: List[Frame] = []
+        self._probe_started_at: Optional[float] = None
+        self._last_dropped_at: float = 0.0
+        self._drop_watchdog_task: Optional[asyncio.Task] = None
+        self.last_audio_sent_at: float = 0.0
+        self._current_turn_emitted_audio: bool = False
+        self.last_turn_emitted_audio: bool = False
+
+    def _cancel_task(self, task: Optional[asyncio.Task]) -> None:
+        if task and not task.done():
+            task.cancel()
+
+    def reset(self) -> None:
+        self._cancel_task(self._drop_watchdog_task)
+        self._drop_watchdog_task = None
+        self._probe_frames.clear()
+        self._probe_started_at = None
+        self._turn_forwarded = False
+        self._turn_suppressed = False
+        self._current_turn_emitted_audio = False
+        self.last_turn_emitted_audio = False
+        self.drop_audio_until_turn_end = False
+        self.hold_caller_spoke = False
+
+    def _schedule_drop_watchdog(self, timeout_sec: float = 2.5) -> None:
+        self._cancel_task(self._drop_watchdog_task)
+
+        async def _watchdog():
+            try:
+                while self.drop_audio_until_turn_end:
+                    idle = time.time() - self._last_dropped_at
+                    if idle >= timeout_sec:
+                        self.drop_audio_until_turn_end = False
+                        self._turn_suppressed = False
+                        self._turn_forwarded = False
+                        return
+                    await asyncio.sleep(min(timeout_sec - idle + 0.05, 0.5))
+            except asyncio.CancelledError:
+                return
+
+        try:
+            loop = asyncio.get_running_loop()
+            self._drop_watchdog_task = loop.create_task(_watchdog())
+        except RuntimeError:
+            self._drop_watchdog_task = None
+
+    def on_ignore_side_talk(self) -> None:
+        """Suppress current turn audio until turn_complete without leaving HOLD if already on hold."""
+        self.drop_audio_until_turn_end = True
+        self._last_dropped_at = time.time()
+        self.hold_caller_spoke = False
+        self._probe_frames.clear()
+        self._probe_started_at = None
+        if not self._turn_forwarded:
+            self._turn_suppressed = True
+        self._schedule_drop_watchdog()
+
+    def on_caller_on_hold(self, now: Optional[float] = None) -> None:
+        """Enter HOLD state and mute unsolicited audio until caller resumes or timeout."""
+        self.state = "HOLD"
+        self.hold_started = time.time() if now is None else now
+        self.hold_caller_spoke = False
+        self._probe_frames.clear()
+        self._probe_started_at = None
+
+    def resume_to_active(self) -> Optional[float]:
+        """Leave HOLD back to ACTIVE; returns elapsed hold seconds if previously on hold."""
+        elapsed = (time.time() - self.hold_started) if self.hold_started is not None else None
+        self.state = "ACTIVE"
+        self.hold_started = None
+        self.hold_caller_spoke = False
+        self._probe_started_at = None
+        return elapsed
+
+    def mark_hold_caller_speech(self, now: Optional[float] = None) -> None:
+        """Mark genuine post-hold caller speech so a non-ignored reply can exit HOLD cleanly."""
+        if self.state != "HOLD" or self.hold_started is None:
+            return
+        ts = time.time() if now is None else now
+        if ts - self.hold_started >= 0.7:
+            self.hold_caller_spoke = True
+
+    async def _promote_hold_and_flush(self) -> None:
+        self.resume_to_active()
+        if self.on_hold_resumed is not None:
+            res = self.on_hold_resumed()
+            if asyncio.iscoroutine(res):
+                await res
+        frames = list(self._probe_frames)
+        self._probe_frames.clear()
+        if frames:
+            self._turn_forwarded = any(
+                not isinstance(f, self._TURN_END_FRAMES) for f in frames
+            )
+            for queued in frames:
+                if isinstance(queued, TTSAudioRawFrame) and queued.audio:
+                    self._current_turn_emitted_audio = True
+                    self.last_audio_sent_at = time.time()
+                elif isinstance(queued, LLMFullResponseEndFrame):
+                    self.last_turn_emitted_audio = self._current_turn_emitted_audio
+                    self._current_turn_emitted_audio = False
+                await self.push_frame(queued, FrameDirection.DOWNSTREAM)
+                if isinstance(queued, LLMFullResponseEndFrame):
+                    self._turn_forwarded = False
+
+    def on_turn_interrupted(self) -> None:
+        self.drop_audio_until_turn_end = False
+        self._turn_suppressed = False
+        self._turn_forwarded = False
+        self._probe_frames.clear()
+        self._probe_started_at = None
+        self._cancel_task(self._drop_watchdog_task)
+
+    async def on_turn_complete(self) -> None:
+        self.drop_audio_until_turn_end = False
+        self._turn_suppressed = False
+        self._turn_forwarded = False
+        self._cancel_task(self._drop_watchdog_task)
+        if self._probe_frames:
+            if self.state == "HOLD" and self.hold_caller_spoke and any(
+                isinstance(f, TTSAudioRawFrame) for f in self._probe_frames
+            ):
+                await self._promote_hold_and_flush()
+            else:
+                self._probe_frames.clear()
+                self._probe_started_at = None
+        if self.state == "HOLD":
+            self.hold_caller_spoke = False
+
+    async def _handle_suppressed_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        self._last_dropped_at = time.time()
+        if isinstance(frame, self._TURN_START_FRAMES):
+            if not self._turn_forwarded:
+                self._turn_suppressed = True
+            return
+        if isinstance(frame, self._TURN_CONTENT_FRAMES):
+            return
+        if isinstance(frame, self._TURN_END_FRAMES):
+            if self._turn_suppressed and not self._turn_forwarded:
+                if isinstance(frame, LLMFullResponseEndFrame):
+                    self._turn_suppressed = False
+                return
+            if isinstance(frame, LLMFullResponseEndFrame):
+                self._turn_forwarded = False
+                self.last_turn_emitted_audio = self._current_turn_emitted_audio
+                self._current_turn_emitted_audio = False
+            await self.push_frame(frame, direction)
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        is_turn_frame = isinstance(
+            frame, self._TURN_START_FRAMES + self._TURN_CONTENT_FRAMES + self._TURN_END_FRAMES
+        )
+        if direction != FrameDirection.DOWNSTREAM or not is_turn_frame:
+            await self.push_frame(frame, direction)
+            return
+
+        if self.drop_audio_until_turn_end:
+            await self._handle_suppressed_frame(frame, direction)
+            return
+
+        if self.state == "HOLD":
+            if self.hold_caller_spoke and not self._turn_forwarded:
+                now = time.time()
+                if self._probe_started_at is None:
+                    self._probe_started_at = now
+                self._probe_frames.append(frame)
+                has_audio = any(isinstance(f, TTSAudioRawFrame) for f in self._probe_frames)
+                if has_audio and (
+                    isinstance(frame, LLMFullResponseEndFrame)
+                    or (now - self._probe_started_at) >= self.hold_probe_sec
+                ):
+                    await self._promote_hold_and_flush()
+                elif isinstance(frame, LLMFullResponseEndFrame) and not has_audio:
+                    self._probe_frames.clear()
+                    self._probe_started_at = None
+                return
+            await self._handle_suppressed_frame(frame, direction)
+            return
+
+        if self._probe_frames:
+            await self._promote_hold_and_flush()
+
+        if isinstance(frame, TTSAudioRawFrame) and frame.audio:
+            self._current_turn_emitted_audio = True
+            self.last_audio_sent_at = time.time()
+        if isinstance(frame, self._TURN_START_FRAMES + self._TURN_CONTENT_FRAMES):
+            self._turn_forwarded = True
+        elif isinstance(frame, LLMFullResponseEndFrame):
+            self._turn_forwarded = False
+            self.last_turn_emitted_audio = self._current_turn_emitted_audio
+            self._current_turn_emitted_audio = False
+        await self.push_frame(frame, direction)
+
+
 # Build and execute the real-time Pipecat agent for an incoming Vobiz stream
 async def run_vobiz_agent(
     websocket: WebSocket,
@@ -572,6 +1028,7 @@ async def run_vobiz_agent(
     task_ref: List[Optional[PipelineTask]] = [None]
     silence_hangup_task: List[Optional[asyncio.Task]] = [None]
     silence_timer_task: List[Optional[asyncio.Task]] = [None]
+    hold_timer_task: List[Optional[asyncio.Task]] = [None]
     farewell_concluded: bool = False
     current_language: str = "telugu"
     silence_state: str = "IDLE"
@@ -586,16 +1043,35 @@ async def run_vobiz_agent(
     voice_vad_confidence = float(os.getenv("VOICE_VAD_CONFIDENCE", "0.72"))
     voice_min_windows = int(os.getenv("VOICE_MIN_SPEECH_WINDOWS", "2"))
     voice_hangover_sec = float(os.getenv("VOICE_HANGOVER_MS", "400")) / 1000.0
+    bargein_min_ms = max(400, min(600, int(os.getenv("BARGE_IN_MIN_MS", "450"))))
     stage1_silence_sec = float(os.getenv("SILENCE_STAGE1_SEC", "18.0"))
     stage2_silence_sec = float(os.getenv("SILENCE_STAGE2_SEC", "12.0"))
+    hold_timeout_sec = float(os.getenv("HOLD_TIMEOUT_SEC", "25.0"))
+    hold_followup_sec = float(os.getenv("HOLD_FOLLOWUP_SEC", "15.0"))
     last_timer_reset_at: List[float] = [0.0]
+    greeting_completed_at: List[float] = [0.0]
+    post_greeting_agent_replies: List[int] = [0]
+    consecutive_side_talk_ignores: List[int] = [0]
+    last_agent_reply_at: List[float] = [0.0]
+    session_ready_count: List[int] = [0]
+    recent_user_utterances: deque[Tuple[float, str]] = deque()
+    last_lang_switch_at: List[float] = [0.0]
 
-    def compute_pcm16_rms(pcm: bytes) -> float:
-        usable = len(pcm) - (len(pcm) % 2)
-        if usable <= 0:
-            return 0.0
-        samples = np.frombuffer(pcm[:usable], dtype=np.int16).astype(np.float32)
-        return float(np.sqrt(np.mean(samples * samples)))
+    def on_hold_resumed():
+        nonlocal silence_state
+        if hold_timer_task[0] and not hold_timer_task[0].done():
+            hold_timer_task[0].cancel()
+        if silence_state == "HOLD":
+            silence_state = "IDLE"
+        serializer.bargein_confirmed = False
+        last_timer_reset_at[0] = time.time()
+        logger.info(f"[{call_uuid[:8]}] Caller resumed from HOLD -> ACTIVE")
+        tracer.record_event("caller_resumed_from_hold", {"language": current_language})
+
+    outbound_gate = OutboundAudioGate(
+        call_uuid=call_uuid,
+        on_hold_resumed=on_hold_resumed,
+    )
 
     def compute_vad_confidence(pcm_window: bytes) -> float:
         raw_conf = vad_analyzer.voice_confidence(pcm_window)
@@ -637,113 +1113,146 @@ async def run_vobiz_agent(
         return bytes(out)
 
     class AudioThresholdGate(FrameProcessor):
-        """Discards below-threshold / unclear inbound audio with short pre-roll to protect word onsets."""
+        """Discards below-threshold audio and requires sustained 450 ms speech for barge-in."""
 
         def __init__(self):
             super().__init__(name="AudioThresholdGate")
-            self._vad_buf = bytearray()
+            self._controller = BargeInGateController(
+                vad_confidence_fn=compute_vad_confidence,
+                rms_threshold=voice_rms_threshold,
+                vad_confidence=voice_vad_confidence,
+                min_windows=voice_min_windows,
+                hangover_sec=voice_hangover_sec,
+                bargein_min_ms=bargein_min_ms,
+            )
             self._pending: deque[tuple[InputAudioRawFrame, float]] = deque()
+            self._bargein_pending: deque[InputAudioRawFrame] = deque()
             self._preroll_chunks = max(0, int(os.getenv("VOICE_PREROLL_CHUNKS", "2")))
-            self._gate_open_until = 0.0
-            self._speech_streak = 0
+            self._max_bargein_frames = max(20, int((bargein_min_ms + 160) // 20))
             self._last_noise_log_at = 0.0
             self._discarded_noise_chunks = 0
 
         def reset(self):
-            self._vad_buf.clear()
+            self._controller.reset()
             self._pending.clear()
-            self._speech_streak = 0
-            self._gate_open_until = 0.0
+            self._bargein_pending.clear()
 
-        def _evaluate_chunk(self, chunk: bytes) -> tuple[bool, bool, float]:
-            """Returns (gate_is_open_now, speech_just_confirmed, chunk_rms)."""
+        def clear_bargein_pending(self):
+            self._controller.reset_bargein_streak()
+            self._bargein_pending.clear()
+
+        def on_agent_turn_started(self):
+            if time.time() > self._controller.gate_open_until:
+                self._controller.reset_bargein_streak()
+                self._pending.clear()
+                self._bargein_pending.clear()
+
+        def on_agent_turn_stopped(self):
+            if time.time() > self._controller.gate_open_until and self._controller.speech_streak == 0:
+                self._bargein_pending.clear()
+
+        def _evaluate_chunk(self, chunk: bytes) -> Dict[str, Any]:
             now = time.time()
             chunk_rms = compute_pcm16_rms(chunk)
             if farewell_concluded or silence_state == "TERMINATED" or serializer.is_greeting_playing:
-                self._speech_streak = 0
-                self._vad_buf.clear()
-                return False, False, chunk_rms
+                self._controller.reset()
+                self._bargein_pending.clear()
+                return {
+                    "gate_open": False,
+                    "just_opened": False,
+                    "passed_window": False,
+                    "bargein_confirmed": False,
+                    "dropped_short_burst": False,
+                    "saw_below_threshold": False,
+                    "chunk_rms": chunk_rms,
+                }
 
-            was_closed = now > self._gate_open_until
-            self._vad_buf.extend(chunk)
-            passed_window = False
-            saw_below_threshold = False
-            latest_rms = chunk_rms
-            latest_conf = 0.0
-
-            # Stricter barge-in gate while agent speaks so echo/chatter cannot cut bot mid-sentence
-            req_rms = (
-                max(voice_rms_threshold * 2.1, 750.0)
-                if is_agent_speaking
-                else voice_rms_threshold
+            result = self._controller.evaluate_chunk(
+                chunk,
+                is_agent_speaking=is_agent_speaking,
+                now=now,
             )
-            req_conf = (
-                max(voice_vad_confidence + 0.08, 0.80)
-                if is_agent_speaking
-                else voice_vad_confidence
-            )
-            req_windows = max(voice_min_windows + 2, 4) if is_agent_speaking else voice_min_windows
-
-            while len(self._vad_buf) >= 1024:
-                window = bytes(self._vad_buf[:1024])
-                del self._vad_buf[:1024]
-                latest_rms = compute_pcm16_rms(window)
-                latest_conf = compute_vad_confidence(window)
-                strong_burst = (
-                    not is_agent_speaking
-                    and latest_rms >= voice_rms_threshold * 1.4
-                    and latest_conf >= max(voice_vad_confidence + 0.12, 0.82)
-                )
-                if latest_rms >= req_rms and latest_conf >= req_conf:
-                    self._speech_streak += 1
-                    if self._speech_streak >= req_windows or strong_burst:
-                        passed_window = True
-                else:
-                    self._speech_streak = 0
-                    if latest_rms >= 80.0:
-                        saw_below_threshold = True
-
-            if passed_window:
-                self._gate_open_until = now + voice_hangover_sec
+            if result["passed_window"]:
                 last_customer_speech_time[0] = now
                 is_customer_speaking[0] = True
                 tracer.caller_speech_detected = True
-                if was_closed:
+                outbound_gate.mark_hold_caller_speech(now)
+                if result["bargein_confirmed"]:
+                    serializer.bargein_confirmed = True
+                    logger.info(
+                        f"[{call_uuid[:8]}] Sustained barge-in confirmed (>={self._controller.bargein_min_ms}ms, "
+                        f"rms={result['latest_rms']:.0f}, vad={result['latest_conf']:.2f})"
+                    )
+                    tracer.record_event(
+                        "sustained_bargein_confirmed",
+                        {
+                            "min_ms": self._controller.bargein_min_ms,
+                            "rms": round(result["latest_rms"], 1),
+                            "vad": round(result["latest_conf"], 2),
+                        },
+                    )
+                elif result["just_opened"]:
                     logger.debug(
-                        f"[{call_uuid[:8]}] Voice gate opened (rms={latest_rms:.0f}, vad={latest_conf:.2f}, chunks_discarded={self._discarded_noise_chunks})"
+                        f"[{call_uuid[:8]}] Voice gate opened (rms={result['latest_rms']:.0f}, "
+                        f"vad={result['latest_conf']:.2f}, chunks_discarded={self._discarded_noise_chunks})"
                     )
                     self._discarded_noise_chunks = 0
-                if not is_agent_speaking and not serializer.is_greeting_playing:
+                if (
+                    not is_agent_speaking
+                    and not serializer.is_greeting_playing
+                    and outbound_gate.state == "ACTIVE"
+                ):
                     if silence_hangup_task[0] and not silence_hangup_task[0].done():
                         silence_hangup_task[0].cancel()
                     if (
-                        silence_state in ("STAGE_1_WAITING", "STAGE_2_WAITING", "PROACTIVE_PROMPT_PENDING", "CLOSING_PENDING")
+                        silence_state in (
+                            "STAGE_1_WAITING",
+                            "STAGE_2_WAITING",
+                            "PROACTIVE_PROMPT_PENDING",
+                            "HOLD_TIMEOUT_PROMPTING",
+                            "CLOSING_PENDING",
+                        )
                         and (now - last_timer_reset_at[0]) >= 1.0
                     ):
                         last_timer_reset_at[0] = now
                         start_silence_timer(stage=1, timeout_sec=stage1_silence_sec)
-                return True, was_closed, chunk_rms
+                return result
 
-            if not was_closed and not serializer.is_greeting_playing:
-                return True, False, chunk_rms
+            if result["gate_open"]:
+                return result
 
             if now - last_customer_speech_time[0] > 0.6:
                 is_customer_speaking[0] = False
 
-            if saw_below_threshold and not is_agent_speaking:
+            if result["dropped_short_burst"]:
+                logger.info(
+                    f"[{call_uuid[:8]}] Ignored short interruption <{self._controller.bargein_min_ms}ms while agent speaking"
+                )
+                tracer.record_event(
+                    "background_noise_ignored",
+                    {"reason": "short_bargein_ignored", "min_ms": self._controller.bargein_min_ms},
+                )
+            elif result["saw_below_threshold"] and not is_agent_speaking:
                 self._discarded_noise_chunks += 1
                 if now - self._last_noise_log_at >= 5.0:
                     self._last_noise_log_at = now
                     logger.info(
-                        f"[{call_uuid[:8]}] Discarded unclear/noise audio below threshold (rms={latest_rms:.0f} [min {req_rms:.0f}], vad={latest_conf:.2f} [min {req_conf:.2f}])"
+                        f"[{call_uuid[:8]}] Discarded unclear/noise audio below threshold "
+                        f"(rms={result['latest_rms']:.0f} [min {result['req_rms']:.0f}], "
+                        f"vad={result['latest_conf']:.2f} [min {result['req_conf']:.2f}])"
                     )
-            return False, False, chunk_rms
+            return result
 
         async def _flush_pending(self, force_zero: bool = False):
             while self._pending:
                 queued_frame, _ = self._pending.popleft()
                 if force_zero and queued_frame.audio:
                     queued_frame.audio = b"\x00" * len(queued_frame.audio)
+                await self.push_frame(queued_frame, FrameDirection.DOWNSTREAM)
+
+        async def _flush_bargein_pending(self):
+            while self._bargein_pending:
+                queued_frame = self._bargein_pending.popleft()
                 await self.push_frame(queued_frame, FrameDirection.DOWNSTREAM)
 
         async def process_frame(self, frame: Frame, direction: FrameDirection):
@@ -753,8 +1262,16 @@ async def run_vobiz_agent(
                 and isinstance(frame, InputAudioRawFrame)
                 and frame.audio
             ):
-                gate_open, just_opened, chunk_rms = self._evaluate_chunk(frame.audio)
+                eval_res = self._evaluate_chunk(frame.audio)
+                gate_open = eval_res["gate_open"]
+                just_opened = eval_res["just_opened"]
+                chunk_rms = eval_res["chunk_rms"]
+
                 if gate_open:
+                    if just_opened and self._bargein_pending:
+                        await self._flush_bargein_pending()
+                    elif self._bargein_pending:
+                        self._bargein_pending.clear()
                     if just_opened and self._pending:
                         preroll_floor = max(voice_rms_threshold * 0.55, 160.0)
                         while self._pending:
@@ -765,23 +1282,50 @@ async def run_vobiz_agent(
                     elif self._pending:
                         await self._flush_pending(force_zero=True)
                     await self.push_frame(frame, direction)
+                elif is_agent_speaking and not (farewell_concluded or silence_state == "TERMINATED" or serializer.is_greeting_playing):
+                    await self._flush_pending(force_zero=True)
+                    if self._controller.speech_streak > 0:
+                        self._bargein_pending.append(frame)
+                        while len(self._bargein_pending) > self._max_bargein_frames:
+                            self._bargein_pending.popleft()
+                    else:
+                        self._bargein_pending.clear()
+                    silent_frame = InputAudioRawFrame(
+                        audio=b"\x00" * len(frame.audio),
+                        sample_rate=frame.sample_rate,
+                        num_channels=frame.num_channels,
+                    )
+                    await self.push_frame(silent_frame, direction)
                 elif self._preroll_chunks > 0 and not (farewell_concluded or silence_state == "TERMINATED" or serializer.is_greeting_playing):
+                    self._bargein_pending.clear()
                     self._pending.append((frame, chunk_rms))
                     while len(self._pending) > self._preroll_chunks:
                         oldest, _ = self._pending.popleft()
                         oldest.audio = b"\x00" * len(oldest.audio)
                         await self.push_frame(oldest, direction)
                 else:
+                    self._bargein_pending.clear()
                     await self._flush_pending(force_zero=True)
                     frame.audio = b"\x00" * len(frame.audio)
                     await self.push_frame(frame, direction)
                 return
 
             if direction == FrameDirection.DOWNSTREAM and self._pending:
-                await self._flush_pending(force_zero=(time.time() > self._gate_open_until))
+                await self._flush_pending(force_zero=(time.time() > self._controller.gate_open_until))
             await self.push_frame(frame, direction)
 
     threshold_gate = AudioThresholdGate()
+
+    async def dispatch_system_instruction(instruction_text: str) -> None:
+        """Send a single clean turn-completing system prompt without double realtime-input conflicts."""
+        if not llm._session:
+            return
+        await llm._session.send_client_content(
+            turns=[{"role": "user", "parts": [{"text": instruction_text}]}],
+            turn_complete=True,
+        )
+        if getattr(llm, "_is_gemini_3", False):
+            await llm._session.send_realtime_input(text=" ")
 
     # Start or restart customer silence timeout monitoring
     def start_silence_timer(stage: int, timeout_sec: float):
@@ -819,10 +1363,7 @@ async def run_vobiz_agent(
             lang_prompt = "Telugu" if current_language == "telugu" else ("Hindi" if current_language == "hindi" else "English")
             instruction = f"[System instruction: The caller has been silent. In {lang_prompt}, politely ask if they can hear you in 1 short sentence.]"
             try:
-                if llm._session:
-                    await llm._session.send_realtime_input(text=instruction)
-                    if hasattr(llm, "_complete_turn"):
-                        await llm._complete_turn()
+                await dispatch_system_instruction(instruction)
             except Exception as exc:
                 logger.warning(f"Failed to dispatch proactive prompt to Gemini: {exc}")
 
@@ -839,19 +1380,19 @@ async def run_vobiz_agent(
             tracer.record_event("second_silence_timeout", {"stage": 2, "silence_duration": timeout_sec, "language": current_language})
             silence_state = "CLOSING_PENDING"
             lang_prompt = "Telugu" if current_language == "telugu" else ("Hindi" if current_language == "hindi" else "English")
-            closing_instruction = f"[System instruction: The caller is still silent. In {lang_prompt}, say a polite 1-sentence goodbye and conclude.]"
+            closing_instruction = (
+                f"[System instruction: The caller is still silent. Do NOT call any tool; immediately speak ONLY one short polite goodbye sentence in {lang_prompt} "
+                f"(e.g. Telugu 'సరేనండి, మీ సమయానికి ధన్యవాదాలు, మీకు శుభదినం!' / Hindi 'ठीक है जी, आपके समय के लिए धन्यवाद, आपका दिन शुभ हो!' / English 'Alright, thank you for your time, have a nice day!').]"
+            )
             try:
-                if llm._session:
-                    await llm._session.send_realtime_input(text=closing_instruction)
-                    if hasattr(llm, "_complete_turn"):
-                        await llm._complete_turn()
+                await dispatch_system_instruction(closing_instruction)
             except Exception as exc:
                 logger.warning(f"Failed to dispatch closing message to Gemini: {exc}")
 
             # Watchdog: disconnect cleanly if model closing turn is delayed
             async def watchdog_closing():
                 nonlocal silence_state
-                await asyncio.sleep(6.0)
+                await asyncio.sleep(8.0)
                 if silence_state == "CLOSING_PENDING":
                     logger.info(f"Closing turn timed out for {call_uuid}, terminating line")
                     silence_state = "TERMINATING"
@@ -865,6 +1406,64 @@ async def run_vobiz_agent(
                         await task_ref[0].queue_frame(EndFrame())
 
             asyncio.create_task(watchdog_closing())
+
+    # Monitor HOLD duration; after hold_timeout_sec (25s), resume ACTIVE and check once before final 15s timeout
+    async def run_hold_timeout():
+        nonlocal silence_state
+        try:
+            while True:
+                if outbound_gate.state != "HOLD" or outbound_gate.hold_started is None:
+                    return
+                elapsed = time.time() - outbound_gate.hold_started
+                remaining = hold_timeout_sec - elapsed
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(remaining + 0.05, 1.0))
+        except asyncio.CancelledError:
+            return
+
+        if outbound_gate.state != "HOLD" or farewell_concluded or silence_state == "TERMINATED":
+            return
+
+        held_for = outbound_gate.resume_to_active() or hold_timeout_sec
+        outbound_gate.drop_audio_until_turn_end = False
+        silence_state = "HOLD_TIMEOUT_PROMPTING"
+        logger.info(
+            f"[{call_uuid[:8]}] Hold timeout reached ({held_for:.1f}s > {hold_timeout_sec:.0f}s); asking if caller is still on line"
+        )
+        tracer.record_event(
+            "hold_timeout_triggered",
+            {"hold_duration": round(held_for, 2), "language": current_language},
+        )
+        if current_language == "hindi":
+            check_line = "जी, क्या आप लाइन पर हैं?"
+        elif current_language == "telugu":
+            check_line = "అండి, మీరు లైన్ లో ఉన్నారా?"
+        else:
+            check_line = "Hello, are you still on the line?"
+
+        hold_instruction = (
+            f"[System instruction: Hold timeout reached after {int(hold_timeout_sec)} seconds. "
+            f"Switch back to active conversation, speak ONLY this one short sentence warmly, and wait for a reply: '{check_line}']"
+        )
+        try:
+            await dispatch_system_instruction(hold_instruction)
+        except Exception as exc:
+            logger.warning(f"Failed to dispatch hold timeout check prompt to Gemini: {exc}")
+
+        async def watchdog_hold_followup():
+            await asyncio.sleep(6.0)
+            if (
+                silence_state == "HOLD_TIMEOUT_PROMPTING"
+                and outbound_gate.state == "ACTIVE"
+                and not farewell_concluded
+            ):
+                logger.info(
+                    f"[{call_uuid[:8]}] Hold check prompt watchdog fired, waiting {hold_followup_sec:.0f}s before polite disconnect"
+                )
+                start_silence_timer(stage=2, timeout_sec=hold_followup_sec)
+
+        asyncio.create_task(watchdog_hold_followup())
 
     # Disconnect line cleanly after farewell audio finishes playing out
     async def inactivity_hangup(delay: float = 2.5):
@@ -923,6 +1522,36 @@ async def run_vobiz_agent(
                 return
             customer_name = verified_name
             callback_time = verified_cb
+        elif disposition == "not_interested":
+            reject_ni, reject_ni_reason = should_reject_premature_not_interested(
+                list(recent_user_utterances),
+                last_lang_switch_at[0],
+            )
+            if reject_ni:
+                logger.warning(
+                    f"[{call_uuid[:8]}] Rejected premature not_interested end_call ({reject_ni_reason}); keeping call open in {current_language}"
+                )
+                tracer.record_event(
+                    "premature_not_interested_rejected",
+                    {"reason": reject_ni_reason, "language": current_language},
+                )
+                if not is_agent_speaking:
+                    start_silence_timer(stage=1, timeout_sec=stage1_silence_sec)
+                lang_label = "PURE HINDI (देवनागरी हिंदी ONLY, ZERO Telugu words)" if current_language == "hindi" else current_language.upper()
+                await params.result_callback(
+                    {
+                        "status": "rejected",
+                        "reason": reject_ni_reason,
+                        "instruction": (
+                            f"Do NOT hang up! The caller was requesting {lang_label} or correcting language mixing, NOT refusing the offer. "
+                            f"Switch 100% to {lang_label} immediately and ask politely once if they want plot details."
+                        ),
+                    },
+                    properties=FunctionCallResultProperties(run_llm=True),
+                )
+                return
+            customer_name = None
+            callback_time = None
         elif disposition == "not_talking":
             customer_name = None
             callback_time = None
@@ -933,6 +1562,10 @@ async def run_vobiz_agent(
         farewell_concluded = True
         if silence_timer_task[0] and not silence_timer_task[0].done():
             silence_timer_task[0].cancel()
+        if hold_timer_task[0] and not hold_timer_task[0].done():
+            hold_timer_task[0].cancel()
+        outbound_gate.reset()
+        outbound_gate.state = "ACTIVE"
         silence_state = "TERMINATED"
 
         logger.info(
@@ -1006,7 +1639,108 @@ async def run_vobiz_agent(
         handler=handle_end_call,
     )
 
-    tools = ToolsSchema(standard_tools=[end_call_function])
+    async def handle_ignore_side_talk(params: FunctionCallParams):
+        reason = str((params.arguments or {}).get("reason") or "side_talk_not_addressed_to_agent").strip()
+        decline, decline_tag = should_decline_silent_side_talk(
+            outbound_state=outbound_gate.state,
+            post_greeting_replies=post_greeting_agent_replies[0],
+            greeting_completed_at=greeting_completed_at[0],
+            consecutive_ignores=consecutive_side_talk_ignores[0],
+        )
+        if decline:
+            consecutive_side_talk_ignores[0] = 0
+            logger.info(
+                f"[{call_uuid[:8]}] Overriding silent ignore_side_talk ({decline_tag}; reason={reason[:80]}) -> prompting polite reply"
+            )
+            tracer.record_event(
+                "side_talk_ignore_overridden",
+                {"tag": decline_tag, "reason": reason[:80]},
+            )
+            await params.result_callback(
+                {
+                    "ok": False,
+                    "action": "reply_or_clarify_once",
+                    "instruction": (
+                        "The caller just spoke to you on the phone line (e.g. after your greeting or brief/unclear words). "
+                        "Do NOT stay silent — reply warmly in the caller's language or ask once if they were speaking to you."
+                    ),
+                },
+                properties=FunctionCallResultProperties(run_llm=True),
+            )
+            return
+
+        consecutive_side_talk_ignores[0] += 1
+        outbound_gate.on_ignore_side_talk()
+        threshold_gate.clear_bargein_pending()
+        logger.info(f"[{call_uuid[:8]}] ignore_side_talk invoked ({reason}); state={outbound_gate.state}")
+        tracer.record_event("side_talk_ignored", {"reason": reason[:80], "state": outbound_gate.state})
+        await params.result_callback(
+            {
+                "ok": True,
+                "action": "ignore_this_background_remark_only",
+                "note": "Stay silent for this background remark only; respond normally as soon as the caller speaks to you again.",
+            },
+            properties=FunctionCallResultProperties(run_llm=False),
+        )
+
+    async def handle_caller_on_hold(params: FunctionCallParams):
+        nonlocal silence_state
+        reason = str((params.arguments or {}).get("reason") or "caller_requested_wait").strip()
+        if silence_timer_task[0] and not silence_timer_task[0].done():
+            silence_timer_task[0].cancel()
+        if hold_timer_task[0] and not hold_timer_task[0].done():
+            hold_timer_task[0].cancel()
+        silence_state = "HOLD"
+        outbound_gate.on_caller_on_hold()
+        threshold_gate.clear_bargein_pending()
+        hold_timer_task[0] = asyncio.create_task(run_hold_timeout())
+        logger.info(f"[{call_uuid[:8]}] caller_on_hold invoked ({reason}); timeout={hold_timeout_sec:.0f}s")
+        tracer.record_event("caller_on_hold", {"reason": reason[:80], "timeout_seconds": hold_timeout_sec})
+        await params.result_callback(
+            {"ok": True, "state": "HOLD"},
+            properties=FunctionCallResultProperties(run_llm=False),
+        )
+
+    ignore_side_talk_function = FunctionSchema(
+        name="ignore_side_talk",
+        description=(
+            "Call this ONLY when you hear clear multi-word speech clearly addressed to someone else nearby "
+            "(another person's name, mummy/beta, family/coworker conversation, TV dialogue). "
+            "NEVER call this right after your greeting or merely because caller audio is short/unclear — clarify warmly instead."
+        ),
+        properties={
+            "reason": {
+                "type": "string",
+                "description": "Short reason why the speech was classified as side-talk or background audio.",
+            },
+        },
+        required=[],
+        handler=handle_ignore_side_talk,
+    )
+
+    caller_on_hold_function = FunctionSchema(
+        name="caller_on_hold",
+        description=(
+            "Call this right after speaking ONE short reassurance line ('Sure, take your time' / 'Zaroor ji, aaram se') "
+            "when the caller asks you to wait (e.g. 'ek minute', 'ruko', 'hold on', 'wait', 'oka nimisham'), then stay silent."
+        ),
+        properties={
+            "reason": {
+                "type": "string",
+                "description": "Short note on why the caller asked to hold.",
+            },
+        },
+        required=[],
+        handler=handle_caller_on_hold,
+    )
+
+    tools = ToolsSchema(
+        standard_tools=[
+            end_call_function,
+            ignore_side_talk_function,
+            caller_on_hold_function,
+        ]
+    )
 
     llm = GeminiLiveLLMService(
         api_key=get_gemini_api_key(),
@@ -1028,14 +1762,40 @@ async def run_vobiz_agent(
         inference_on_context_initialization=False,
     )
 
-    # Wrap session ready to record exact Gemini handshake timing
+    # Wrap session ready to record exact Gemini handshake timing and recover from mid-call reconnects
     orig_handle_session_ready = llm._handle_session_ready
     async def wrapped_session_ready(session):
         t_gemini = time.time()
+        session_ready_count[0] += 1
         t_ans = tracer.t_answer or t_gemini
-        logger.info(f"[TIMING] [{call_uuid[:8]}] 3. Gemini session ready at {t_gemini:.3f} (+{t_gemini - t_ans:.3f}s from answer)")
-        tracer.record_event("gemini_session_ready", {"elapsed_from_answer": round(t_gemini - t_ans, 3)})
-        return await orig_handle_session_ready(session)
+        logger.info(
+            f"[TIMING] [{call_uuid[:8]}] 3. Gemini session ready (#{session_ready_count[0]}) at {t_gemini:.3f} (+{t_gemini - t_ans:.3f}s from answer)"
+        )
+        tracer.record_event(
+            "gemini_session_ready",
+            {"elapsed_from_answer": round(t_gemini - t_ans, 3), "session_number": session_ready_count[0]},
+        )
+        res = await orig_handle_session_ready(session)
+        if (
+            session_ready_count[0] > 1
+            and not farewell_concluded
+            and silence_state != "TERMINATED"
+            and outbound_gate.state == "ACTIVE"
+            and last_customer_speech_time[0] > last_agent_reply_at[0]
+            and (t_gemini - last_customer_speech_time[0]) <= 10.0
+        ):
+            lang_prompt = "Telugu" if current_language == "telugu" else ("Hindi" if current_language == "hindi" else "English")
+            async def _recover_after_reconnect():
+                await asyncio.sleep(0.15)
+                try:
+                    await dispatch_system_instruction(
+                        f"[System instruction: Audio connection briefly reconnected right after the caller spoke. "
+                        f"In {lang_prompt}, speak 1 warm short sentence asking them to continue (e.g. 'Ji bataiye?' / 'అండి చెప్పండి?' / 'Yes, please go ahead?').]"
+                    )
+                except Exception as exc:
+                    logger.warning(f"Reconnect continuation prompt failed for {call_uuid}: {exc}")
+            asyncio.create_task(_recover_after_reconnect())
+        return res
     llm._handle_session_ready = wrapped_session_ready
 
     # Automatic fallback rotation: if initial connection fails due to quota or auth, retry with fallback keys
@@ -1079,6 +1839,47 @@ async def run_vobiz_agent(
         return await orig_handle_conn_error(error)
     llm._handle_connection_error = resilient_handle_conn_error
 
+    # Track server turn boundaries and live user language switches even in low-cost transcript mode
+    orig_handle_server_message = llm._handle_server_message
+    async def tracked_handle_server_message(message):
+        nonlocal current_language
+        sc = getattr(message, "server_content", None)
+        if sc:
+            in_tx = getattr(sc, "input_transcription", None)
+            tx_text = (getattr(in_tx, "text", None) or "").strip() if in_tx else ""
+            if tx_text:
+                now_tx = time.time()
+                recent_user_utterances.append((now_tx, tx_text))
+                while recent_user_utterances and (now_tx - recent_user_utterances[0][0]) > 20.0:
+                    recent_user_utterances.popleft()
+                recent_joined = " ".join(txt for t, txt in recent_user_utterances if (now_tx - t) <= 4.0)
+                explicit_req = detect_explicit_language_request(recent_joined) or detect_explicit_language_request(tx_text)
+                if explicit_req:
+                    if explicit_req != current_language:
+                        logger.info(f"[{call_uuid[:8]}] Language switched via live transcription: {current_language} -> {explicit_req}")
+                    current_language = explicit_req
+                    last_lang_switch_at[0] = now_tx
+                else:
+                    current_language = detect_spoken_language(tx_text, current_language)
+        if sc and getattr(sc, "interrupted", None):
+            outbound_gate.on_turn_interrupted()
+        had_tool_call = bool(getattr(message, "tool_call", None))
+        await orig_handle_server_message(message)
+        if had_tool_call and outbound_gate.drop_audio_until_turn_end:
+            return
+        interaction_idle = (
+            llm._read_interaction_status(sc)
+            if sc is not None and hasattr(llm, "_read_interaction_status")
+            else None
+        )
+        is_turn_done = bool(
+            (sc and getattr(sc, "turn_complete", None) and interaction_idle is not False)
+            or interaction_idle is True
+        )
+        if is_turn_done and not had_tool_call:
+            await outbound_gate.on_turn_complete()
+    llm._handle_server_message = tracked_handle_server_message
+
     context = LLMContext()
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(context)
 
@@ -1094,6 +1895,10 @@ async def run_vobiz_agent(
             silence_hangup_task[0].cancel()
             logger.info(f"Caller spoke after farewell, cancelled silence hangup timer for {call_uuid}")
         farewell_concluded = False
+
+        if outbound_gate.state == "HOLD":
+            outbound_gate.mark_hold_caller_speech()
+            return
 
         if silence_timer_task[0] and not silence_timer_task[0].done():
             silence_timer_task[0].cancel()
@@ -1124,6 +1929,8 @@ async def run_vobiz_agent(
         nonlocal is_agent_speaking
         is_agent_speaking = True
         serializer.agent_speaking_started_at = time.time()
+        serializer.bargein_confirmed = False
+        threshold_gate.on_agent_turn_started()
         if silence_timer_task[0] and not silence_timer_task[0].done():
             silence_timer_task[0].cancel()
 
@@ -1133,9 +1940,16 @@ async def run_vobiz_agent(
         nonlocal is_agent_speaking, silence_state, current_language, farewell_concluded
         is_agent_speaking = False
         serializer.agent_speaking_started_at = 0.0
+        serializer.bargein_confirmed = False
+        threshold_gate.on_agent_turn_stopped()
         has_text = bool(message and message.content and message.content.strip())
-        if has_text or not transcript_enabled:
+        emitted_audio = outbound_gate.last_turn_emitted_audio
+        outbound_gate.last_turn_emitted_audio = False
+        if has_text or (not transcript_enabled and emitted_audio):
             tracer.turns_count += 1
+            post_greeting_agent_replies[0] += 1
+            consecutive_side_talk_ignores[0] = 0
+            last_agent_reply_at[0] = time.time()
             if has_text:
                 text = message.content.strip()
                 current_language = detect_spoken_language(text, current_language)
@@ -1154,9 +1968,15 @@ async def run_vobiz_agent(
                 silence_hangup_task[0] = asyncio.create_task(inactivity_hangup(delay=2.2))
                 return
 
+            if outbound_gate.state == "HOLD":
+                return
+
             if silence_state == "PROACTIVE_PROMPT_PENDING":
                 tracer.record_event("proactive_prompt_completed", {"language": current_language})
                 start_silence_timer(stage=2, timeout_sec=stage2_silence_sec)
+            elif silence_state == "HOLD_TIMEOUT_PROMPTING":
+                tracer.record_event("hold_timeout_prompt_completed", {"language": current_language})
+                start_silence_timer(stage=2, timeout_sec=hold_followup_sec)
             elif silence_state == "CLOSING_PENDING":
                 tracer.record_event("closing_message_completed", {"language": current_language})
                 silence_state = "TERMINATED"
@@ -1183,6 +2003,7 @@ async def run_vobiz_agent(
         threshold_gate,
         user_aggregator,
         llm,
+        outbound_gate,
         transport.output(),
         assistant_aggregator,
     ])
@@ -1210,6 +2031,7 @@ async def run_vobiz_agent(
         if not greeting_pcm:
             serializer.is_greeting_playing = False
             llm.set_audio_input_paused(False)
+            greeting_completed_at[0] = time.time()
             logger.info("No pre-recorded greeting audio file found; live model will greet")
             return
 
@@ -1288,6 +2110,8 @@ async def run_vobiz_agent(
                 logger.info(f"Discarded {len(buffered_audio)} bytes of below-threshold audio from greeting window")
 
         t_greet_end = time.time()
+        greeting_completed_at[0] = t_greet_end
+        last_agent_reply_at[0] = t_greet_end
         logger.info(f"[TIMING] [{call_uuid[:8]}] 6. Greeting completed at {t_greet_end:.3f} (+{t_greet_end - t_ans:.3f}s from answer)")
         tracer.record_event("greeting_completed", {"elapsed_from_answer": round(t_greet_end - t_ans, 3)})
 
@@ -1310,11 +2134,13 @@ async def run_vobiz_agent(
 
         turn_behavior = (
             f"Follow the active template script, Caller Record facts, and Universal Consistency Rules in system_instruction.{ctx_summary} "
-            f"Mirror the caller's language cleanly (Telugu/Hindi/English), treat language-only requests without assuming interest, "
-            f"speak strictly 1 warm concise sentence per turn, NEVER repeat 'senior executive' phrases across turns; on a first soft 'No'/'Ledu'/'Endu'/'Enduku' NEVER pitch an executive callback — apologize politely once (Hindi in pure Hindi: 'Pareshan karne ke liye maafi chahti hoon ji...') and ask if they want to know about Swargaseema (if YES, tell them; if NO, say goodbye once and invoke end_call(disposition='not_interested') immediately), "
-            f"ignore third-party side conversations, handle 'Who are you?' and 'When did I call?' factually, "
-            f"if caller asks whether to call back on this number or says they will call themselves, tell them NOT this number and share '{spoken_cb_num}' slowly with an offer to repeat once (wait for yes/no, repeat slowly if yes, end cleanly with disposition='inquiry_drop' once noted), "
-            f"and before calling end_call(disposition='interested') ALWAYS ask and capture ONLY the caller's exact spoken name on this call preserving all syllables carefully (e.g. 'Madhavi' not 'Madri', never from Excel/batch metadata) + explicit direct yes + a specific UPCOMING callback slot (never 'Immediate'/'Now') + caller_confirmed_callback=true."
+            f"STRICT LANGUAGE LOCK: The opening greeting was Telugu, ONLY as an opener — the instant the caller asks for Hindi ('Hindi bolo' / 'Hindi mein baat karo') or English, drop Telugu 100% forever on this call (NEVER speak a single Telugu word once Hindi/English is requested and NEVER mix Telugu+Hindi+English; reply in pure Devanagari Hindi: 'जी बिल्कुल, मैं अनन्या स्वर्गसीमा से बात कर रही हूँ — क्या आपको शादनगर और बैंगलोर हाईवे के पास हमारे ओपन प्लॉट्स की जानकारी चाहिए?'). "
+            f"NEVER mistake a language-switch/mixing correction ('नहीं, हिंदी बोलो' / 'Hindi bolo Hindi') for 'No' or 'not_interested'! "
+            f"Speak strictly 1 warm concise sentence per turn, NEVER repeat senior executive lines across turns; on a real first soft 'No'/'Ledu'/'Endu'/'Enduku' pitch ZERO callback — apologize once purely in active language (Hindi: 'परेशान करने के लिए माफ़ी चाहती हूँ जी — क्या आप स्वर्गसीमा के बारे में कुछ जानना चाहेंगे?') and ask if they want to know about Swargaseema (only end_call('not_interested') on a genuine 2nd No or firm plots refusal), "
+            f"follow ADDRESSEE RULE safely: NEVER call ignore_side_talk() right after greeting or on short/unclear words (answer warmly or clarify once), use ignore_side_talk() ONLY on clear multi-word third-party talk to others nearby, speak ONE short line in active language then caller_on_hold() when asked to wait; handle 'Who are you?' and 'When did I call?' factually, "
+            f"if caller asks whether to call back on this number or says they will call themselves, tell them NOT this number and share '{spoken_cb_num}' slowly with an offer to repeat once (disposition='inquiry_drop' once noted), "
+            f"NEVER mention WhatsApp or offer to send details/brochures on WhatsApp anywhere in the call (especially at the end — confirm ONLY the callback time warmly and say goodbye), "
+            f"and before calling end_call(disposition='interested') ALWAYS ask and capture ONLY the caller's exact spoken name on this call preserving all syllables carefully (e.g. 'Madhavi' not 'Madri', never from Excel/batch metadata, passed in English Latin spelling) + explicit direct yes + a specific UPCOMING callback slot (never 'Immediate'/'Now') + caller_confirmed_callback=true."
         )
         dev_instruction = (
             f"Call connected. Opening greeting already delivered: '{active_greeting}'. "
@@ -1344,6 +2170,9 @@ async def run_vobiz_agent(
             silence_hangup_task[0].cancel()
         if silence_timer_task[0] and not silence_timer_task[0].done():
             silence_timer_task[0].cancel()
+        if hold_timer_task[0] and not hold_timer_task[0].done():
+            hold_timer_task[0].cancel()
+        outbound_gate.reset()
         serializer.on_inbound_audio = None
         threshold_gate.reset()
         await task.cancel()

@@ -38,6 +38,7 @@ class VobizFrameSerializer(BaseVobizFrameSerializer):
         self.greeting_inbound_buffer = bytearray()
         self.on_inbound_audio: Optional[Callable[[bytes], None]] = None
         self.agent_speaking_started_at: float = 0.0
+        self.bargein_confirmed: bool = False
 
     # Set call identifiers dynamically
     def set_call_identifiers(self, call_uuid: str, stream_id: Optional[str] = None) -> None:
@@ -50,9 +51,14 @@ class VobizFrameSerializer(BaseVobizFrameSerializer):
         if isinstance(frame, InterruptionFrame):
             if self.is_greeting_playing:
                 return None
-            if self.agent_speaking_started_at > 0 and (time.time() - self.agent_speaking_started_at < 1.5):
+            if (
+                not self.bargein_confirmed
+                and self.agent_speaking_started_at > 0
+                and (time.time() - self.agent_speaking_started_at < 1.5)
+            ):
                 return None
             self.agent_speaking_started_at = 0.0
+            self.bargein_confirmed = False
             return await super().serialize(frame)
         if isinstance(frame, AudioRawFrame):
             if self.agent_speaking_started_at == 0.0:
